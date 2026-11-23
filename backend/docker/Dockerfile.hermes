@@ -6,8 +6,10 @@ RUN pip freeze > /requirements2.txt
 #RUN pip install -r /requirements.txt --break-system-packages
 
 ENV FASTAPI_MODE=run
+ENV PYTHONPATH=/src:/app/src
 WORKDIR /src/hermes
 
+COPY ./src/db.py /src/db.py
 COPY ./src/hermes /src/hermes
 COPY ./src/init.sql /init.sql
 

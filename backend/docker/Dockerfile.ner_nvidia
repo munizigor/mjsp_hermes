@@ -7,7 +7,7 @@ RUN apt update && apt install -y \
     libboost-program-options-dev libboost-test-dev libboost-filesystem-dev \
     && rm -rf /var/lib/apt/lists/*
 #RUN pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 --break-system-packages
-RUN pip install --break-system-packages pydantic langdetect python-mecab-ko janome indic-nlp-library jieba
+RUN pip install --break-system-packages pydantic langdetect python-mecab-ko janome indic-nlp-library jieba pymysql
 RUN pip install --break-system-packages gliner[gpu]
 RUN pip install --break-system-packages camel-tools spacy
 RUN pip install --break-system-packages gliner[gpu,tokenizers,stanza]==0.2.22
@@ -16,7 +16,11 @@ RUN pip cache purge
 RUN pip freeze > /requirements2.txt
 #RUN pip install -r /requirements.txt --break-system-packages
 
+ENV PYTHONPATH=/src:/app/src
+WORKDIR /src
+
 COPY ./src/ner /src
+COPY ./src/db.py /src/db.py
 #COPY ../../config.json /app/config.json
 
 #set open port 8001

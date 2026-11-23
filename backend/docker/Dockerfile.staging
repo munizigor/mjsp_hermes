@@ -1,7 +1,11 @@
 FROM hermes_base
 
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/src:/app/src
+
 WORKDIR /src/staging
 
+COPY ./src/db.py /src/db.py
 COPY ./src/staging /src/staging
 COPY ./src/init.sql /init.sql
 

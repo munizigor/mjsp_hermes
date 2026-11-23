@@ -14,9 +14,13 @@ RUN pip install --break-system-packages --upgrade openai google-genai sentence-t
 RUN pip cache purge
 RUN pip freeze > /requirements2.txt
 
+ENV PYTHONPATH=/src:/app/src
+WORKDIR /src
+
 COPY ./datasets/ /datasets
 COPY ./src/init.sql /init.sql
 COPY ./src/interpretation /src
+COPY ./src/db.py /src/db.py
 #COPY ../../config.json /app/config.json
 
 #set open port 8001
