@@ -8,13 +8,17 @@ RUN apt update && apt install -y \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --break-system-packages transformers
-RUN pip install --break-system-packages -U datasets
+RUN pip install --break-system-packages -U datasets pymysql
 RUN pip cache purge
 RUN pip freeze > /requirements.txt
 
 RUN apt update && apt install -y ffmpeg && rm -rf /var/lib/apt/lists/*
 
+ENV PYTHONPATH=/src:/app/src
+WORKDIR /src
+
 COPY ./src/interpretation /src
+COPY ./src/db.py /src/db.py
 
 #set open port 8001
 #EXPOSE 8001

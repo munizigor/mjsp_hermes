@@ -9,7 +9,11 @@ RUN pip install google-cloud-speech pydub tritonclient[http] --break-system-pack
 RUN pip cache purge
 RUN pip freeze > /requirements.txt
 
+ENV PYTHONPATH=/src:/app/src
+WORKDIR /src
+
 COPY ./src/interpretation /src
+COPY ./src/db.py /src/db.py
 
 #set open port 8001
 #EXPOSE 8001

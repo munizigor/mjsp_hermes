@@ -1,8 +1,40 @@
 FROM hermes_base
 
+ARG PHPMYADMIN_VERSION=5.2.3
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/src:/app/src \
+    DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    php-cli \
+    php-mysql \
+    php-mbstring \
+    php-xml \
+    php-zip \
+    php-gd \
+    php-curl \
+    php-bz2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/phpmyadmin \
+    && curl -fsSL "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.tar.gz" \
+       | tar -xz --strip-components=1 -C /opt/phpmyadmin \
+    && rm -rf /opt/phpmyadmin/setup /opt/phpmyadmin/examples /opt/phpmyadmin/test \
+    && mkdir -p /opt/phpmyadmin/tmp
+
+COPY ./docker/phpmyadmin_config.inc.php /opt/phpmyadmin/config.inc.php
+RUN chmod -R u+rwX,go+rX,go-w /opt/phpmyadmin \
+    && chmod 0770 /opt/phpmyadmin/tmp \
+    && chmod 0644 /opt/phpmyadmin/config.inc.php
+
 WORKDIR /src/staging
 
+COPY ./src/db.py /src/db.py
 COPY ./src/staging /src/staging
 COPY ./src/init.sql /init.sql
+
+EXPOSE 8080
 
 CMD ["python3", "-u", "/src/staging/start.py"]

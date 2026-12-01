@@ -1,22 +1,23 @@
+from abc import ABC, abstractmethod
 import json
+import multiprocessing as mp
 import os
 import sys
-import time
-import sqlite3 as sqlite
-import multiprocessing as mp
 import threading
-from typing import List, Tuple, Any, Optional
-from abc import ABC, abstractmethod
+import time
+from typing import Any, List, Optional, Tuple
+from uuid import uuid1
 
 from openai import AzureOpenAI
 from pydantic import ValidationError
 
+import db
 from runners.gliner_utilities import (
+    env_vals,
+    many_values,
     ner_labels_pydantic,
     schema_key_translations,
-    many_values,
     values_to_ignore,
-    env_vals,
 )
 
 azure_context_lengths = {
@@ -41,7 +42,9 @@ class InterpretationClient(ABC):
 
 
 class AzureAPIRunner(InterpretationClient):
-    system_prompt = "Você é um assistente que sempre responde estritamente no formato JSON especificado."
+    system_prompt = (
+        "Você é um assistente que sempre responde estritamente no formato JSON especificado."
+    )
 
     def __init__(self, model_name):
         super().__init__(model_name)
@@ -89,7 +92,7 @@ class AzureAPIRunner(InterpretationClient):
         except Exception as err:
             inf_time = time.time() - inf_start
             print(
-                f"\n🚨 [AzureAPIRunner] API Connection/Execution Error!",
+                "\n🚨 [AzureAPIRunner] API Connection/Execution Error!",
                 file=sys.stderr,
             )
             print(f"   Model: {self.model_name}", file=sys.stderr)
@@ -114,6 +117,8 @@ class AzureAPIRunner(InterpretationClient):
 
 def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
     """
+    Persiste resultado de NER em `resultados_inferencia` no MariaDB e sinaliza `redo_queue`.
+
     Args:
     to_save: Dictionary with fields:
         meta:
@@ -127,17 +132,18 @@ def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
         horario_fim;
         entities;
     """
-    cols = """id_emergencia, horario_contexto, horario_fim, 
-            tipo_de_inferencia, resultado, duracao_inferencia, 
-            duracao_outros_processamentos, input_tokens, output_tokens, 
-            modelo_utilizado"""
-    sqlite_conn = sqlite.connect(os.environ["SQLITE_DB_PATH"])
-    cursor = sqlite_conn.cursor()
+    cols = (
+        "id, id_emergencia, horario_contexto, horario_fim, "
+        "tipo_de_inferencia, resultado, duracao_inferencia, "
+        "duracao_outros_processamentos, input_tokens, output_tokens, "
+        "modelo_utilizado"
+    )
+
     if "error" not in to_save["meta"]:
-        id_emergencia = to_save["id_emergencia"]
         meta = to_save["meta"]
         print(f"worker_save_everything: {meta}")
 
+        inf_id = str(uuid1())
         id_emergencia = int(to_save["id_emergencia"])
         horario_contexto = to_save["horario_contexto"]
         horario_fim = to_save["horario_fim"]
@@ -149,6 +155,7 @@ def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
         output_tokens = meta.get("output_tokens", None)
         modelo_utilizado = meta.get("model_name", None)
         new_line = (
+            inf_id,
             id_emergencia,
             horario_contexto,
             horario_fim,
@@ -160,18 +167,20 @@ def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
             output_tokens,
             modelo_utilizado,
         )
-        cursor.execute(
-            f"""INSERT INTO resultados_inferencia 
-            ({cols}) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            new_line,
-        )
+
+        with db.db_transaction() as db_conn:
+            with db_conn.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    INSERT INTO resultados_inferencia ({cols})
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    new_line,
+                )
     else:
-        id_emergencia = to_save["id_emergencia"]
         print("gliner_inference_saver: Error in inference, not saving to DB")
         print(to_save)
 
-    sqlite_conn.commit()
-    sqlite_conn.close()
     redo_queue.put(int(to_save["id_emergencia"]))
 
 
@@ -179,7 +188,6 @@ def call_azure_server_thread(params_dict: dict, redo_queue: mp.Queue):
     """
     Azure version of the structured inference worker.
 
-    GEMINI_API_KEY is kept only to preserve the existing call signature.
     Azure credentials are loaded from:
       AZURE_AI_RESOURCE_KEY_<model_name>
       AZURE_AI_RESOURCE_VERSION_<model_name>
@@ -218,7 +226,6 @@ def call_azure_server_thread(params_dict: dict, redo_queue: mp.Queue):
             elif isinstance(output_json, dict):
                 output_json = output_json
             else:
-                # Last resort: try to serialize pydantic/dataclass-like objects
                 output_json = json.loads(
                     json.dumps(output_json, ensure_ascii=False, default=str)
                 )

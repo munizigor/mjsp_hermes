@@ -4,7 +4,7 @@ import sys
 from unittest.mock import MagicMock
 
 # 1. Fake the environment variables required by start.py's global scope
-os.environ["SQLITE_DB_PATH"] = ":memory:"
+#os.environ["SQLITE_DB_PATH"] = ":memory:"
 os.environ["HERMES_API_KEY"] = "dummy_key"
 
 # 2. Mock out the monitors so they don't try to connect to Asterisk/Triton during import

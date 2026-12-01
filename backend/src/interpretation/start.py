@@ -27,14 +27,14 @@ def start_and_listen(
         emb_model,
         hardware_config=hardware_config,
         embedding_device=embedding_hardware,
-        sqlite_path=os.environ["SQLITE_DB_PATH"],
+        #sqlite_path=os.environ["SQLITE_DB_PATH"],
         max_similar_natures=max_similar_natures,
         n_cpus=n_cpus,
         b25_weight=b25_weight,
     )
     i_agent = InterpretationAgent(
         ei,
-        os.environ["SQLITE_DB_PATH"],
+        #os.environ["SQLITE_DB_PATH"],
         n_in_batch=n_in_batch,
         max_similar_natures=max_similar_natures,
         min_transcricao=min_transcricao,
@@ -67,9 +67,9 @@ if __name__ == "__main__":
 
     connection_test(hardware_config, emb_model, model_name=model)
 
-    while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
-        print(f'asr/start.py waiting 4s for {os.environ["SQLITE_DB_PATH"]}')
-        sleep(4)
+    #while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
+    #    print(f'asr/start.py waiting 4s for {os.environ["SQLITE_DB_PATH"]}')
+    #    sleep(4)
 
     start_and_listen(
         hardware_config,

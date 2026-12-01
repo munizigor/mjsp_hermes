@@ -9,7 +9,7 @@ RUN apt update && apt install -y \
 #RUN pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 --break-system-packages
 RUN pip install --break-system-packages pydantic uv
 RUN uv pip install --break-system-packages vllm --torch-backend=auto --system
-RUN uv pip install --break-system-packages pandas scikit-learn --system
+RUN uv pip install --break-system-packages pandas scikit-learn pymysql --system
 RUN apt update && apt install -y \
     libopenblas-dev libblas-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -24,9 +24,13 @@ RUN pip cache purge
 RUN pip freeze > /requirements2.txt
 #RUN pip install -r /requirements.txt --break-system-packages
 
+ENV PYTHONPATH=/src:/app/src
+WORKDIR /src
+
 COPY ./datasets/ /datasets
 COPY ./src/init.sql /init.sql
 COPY ./src/interpretation /src
+COPY ./src/db.py /src/db.py
 #COPY ../../config.json /app/config.json
 
 #set open port 8001

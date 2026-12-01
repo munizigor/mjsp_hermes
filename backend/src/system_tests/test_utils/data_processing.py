@@ -1,13 +1,16 @@
+from datetime import date, datetime, time as dt_time
+from decimal import Decimal
 import glob
 import json
 import os
-import sqlite3 as sqlite
 import sys
+import time
 
+from datasets import Audio, Dataset, load_dataset, load_from_disk
 import numpy as np
 import polars as pl
-from datasets import load_dataset, Audio, load_from_disk, Dataset
 
+import db
 from test_utils.scheduling import calcular_delays, read_audio_length
 
 """
@@ -205,29 +208,48 @@ def split_audios(audio_info, audios):
         audio_data["Segmentos"] = segmentos_dict
 
 
+def _normalize_sql_value(val):
+    if isinstance(val, Decimal):
+        return float(val)
+    if isinstance(val, (datetime, date, dt_time)):
+        return val.isoformat()
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode("utf-8", errors="replace")
+    return val
+
+
 def sql_to_df(lines, cols):
-    new_lines = [{cols[n]: v for n, v in enumerate(line)} for line in lines]
-    df = pl.DataFrame(new_lines)
+    new_lines = [
+        {cols[n]: _normalize_sql_value(v) for n, v in enumerate(line)} for line in lines
+    ]
+    if not new_lines:
+        return pl.DataFrame(schema={col: pl.Utf8 for col in cols})
+    df = pl.DataFrame(new_lines, strict=False)
     return df
 
 
-def convert_sqlite_to_parquet(table_names, sqlite_path, output_dir):
+def convert_mariadb_to_parquet(table_names, output_dir):
+    os.makedirs(output_dir, exist_ok=True)
     parquet_paths = {}
-    for table_name in table_names:
-        sqlite_conn = sqlite.connect(sqlite_path)
-        cursor = sqlite_conn.cursor()
-        output_parquet = f"{output_dir}/raw_{table_name}.parquet"
-        emergency_rows = cursor.execute(f"SELECT * FROM {table_name}").fetchall()
-        emergency_columns = [desc[0] for desc in cursor.description]
-        sqlite_conn.close()
-        emergencias_df = sql_to_df(emergency_rows, emergency_columns)
-        emergencias_df.write_parquet(output_parquet)
-        parquet_paths[table_name] = output_parquet
+    with db.get_db_connection() as db_conn:
+        for table_name in table_names:
+            with db_conn.cursor() as cursor:
+                cursor.execute(f"SELECT * FROM `{table_name}`")
+                rows = cursor.fetchall()
+                columns = [desc[0] for desc in cursor.description] if cursor.description else []
+            output_parquet = f"{output_dir}/raw_{table_name}.parquet"
+            table_df = sql_to_df(rows, columns)
+            table_df.write_parquet(output_parquet)
+            parquet_paths[table_name] = output_parquet
     return parquet_paths
 
 
+def convert_sqlite_to_parquet(table_names, sqlite_path=None, output_dir="."):
+    """Mantida por compatibilidade de assinatura; agora exporta direto do MariaDB."""
+    return convert_mariadb_to_parquet(table_names, output_dir)
+
+
 def save_to_parquet(output_dir):
-    sqlite_path = f"{output_dir}/sqlite.db"
     call_info_jsons = glob.glob(f"{output_dir}/run_load_tests-*.json")
     results_by_index = {}
     for p in call_info_jsons:
@@ -239,7 +261,7 @@ def save_to_parquet(output_dir):
             "call_start_delay": d["call_start_delay"] if "call_start_delay" in d else 0,
             "audio_lengths": d["audio_lengths"] if "audio_lengths" in d else [],
         }
-    parquet_paths = convert_sqlite_to_parquet(
+    parquet_paths = convert_mariadb_to_parquet(
         [
             "emergencies",
             "emergency_transcripts",
@@ -247,13 +269,12 @@ def save_to_parquet(output_dir):
             "resultados_inferencia",
             "metrics",
         ],
-        sqlite_path,
         output_dir,
     )
 
     emergencias_df = pl.read_parquet(parquet_paths["emergencies"])
 
-    id_emergencias = emergencias_df["id"].to_list()
+    id_emergencias = emergencias_df["id"].to_list() if "id" in emergencias_df.columns else []
 
     delays = []
     indexes = []
@@ -281,7 +302,7 @@ def save_to_parquet(output_dir):
             line[col] = json.dumps(val, ensure_ascii=False, indent=2)
         all_results_lines.append(line)
 
-    inference_summary = pl.DataFrame(all_results_lines)
+    inference_summary = pl.DataFrame(all_results_lines) if all_results_lines else pl.DataFrame()
     indexes = np.array(indexes)
     delays = np.array(delays)
     audio_lengths = np.array(audio_lengths)
@@ -331,7 +352,6 @@ def save_to_parquet(output_dir):
     except pl.exceptions.ComputeError as err:
         print(err)
         raise err
-        return err, emergencias_df, transcricao_df, audios_df, inferencia_df
 
 
 def get_inputs(n_samples: int, dataset_name: str):
@@ -355,15 +375,21 @@ def get_inputs(n_samples: int, dataset_name: str):
     ds.save_to_disk(df_path)
     return ds, df_path
 
-def get_input_selection(ds: Dataset, n_first_to_ignore: int, n_next_to_select: int, output_dir: str):
+
+def get_input_selection(
+    ds: Dataset, n_first_to_ignore: int, n_next_to_select: int, output_dir: str
+):
     n_total_samples = len(ds)
     ds_path = f"{output_dir}/test_dataset"
-    indexes_to_select = list(range(n_first_to_ignore, n_first_to_ignore + n_next_to_select))
-    assert all([i < n_total_samples for i in indexes_to_select]), f"Indexes {indexes_to_select} are out of bounds for dataset of size {n_total_samples}"
+    indexes_to_select = list(
+        range(n_first_to_ignore, n_first_to_ignore + n_next_to_select)
+    )
+    assert all(
+        [i < n_total_samples for i in indexes_to_select]
+    ), f"Indexes {indexes_to_select} are out of bounds for dataset of size {n_total_samples}"
     assert indexes_to_select[0] >= 0, f"Index {indexes_to_select[0]} is negative"
     print(f"Selected {len(indexes_to_select)} samples: {indexes_to_select}")
     ds = ds.select(indexes_to_select)
     ds.save_to_disk(ds_path)
     print(f"Selected dataset saved to {ds_path}")
     return ds, ds_path
-    
