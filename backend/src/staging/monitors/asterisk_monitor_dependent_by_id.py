@@ -2,69 +2,35 @@ from datetime import datetime
 from glob import glob
 import multiprocessing as mp
 import os
-import random
 from shutil import copyfile
 import sys
 import time
 from uuid import uuid1
 
-import pymysql
 import soundfile as sf
 
+from db import db_transaction, fetch_all
+
 ALLOW_MONO_CHANNEL = True
+"""
+Diretórios: /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-mix, 
+    /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-solicitante,
+    /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-atendente;
+    /asterisk_recordings/{asterisk_id}-{caller}-{call_date}-{call_hour}-{call_timestamp}-{mix|solicitante|atendente};
+Arquivos:
+    1794926304.45-102-20251107-113825-1762549896.161-solicitante:
+    segment_20251107-174619_0.wav  segment_20251107-174639_4.wav  segment_20251107-174712_8.wav
+    segment_20251107-174629_1.wav  segment_20251107-174643_5.wav  segment_20251107-174714_9.wav
+    segment_20251107-174635_2.wav  segment_20251107-174702_6.wav
+    segment_20251107-174637_3.wav  segment_20251107-174704_7.wav
 
+    /asterisk_recordings/{asterisk_id}-{caller}-{call_date}-{call_hour}-{call_timestamp}-{mix|solicitante|atendente}/segment_{call_date}-{seg_id}.wav
+"""
 
-def get_mariadb_config() -> dict:
-    return {
-        "host": os.environ.get("MARIADB_HOST", "mariadb"),
-        "port": int(os.environ.get("MARIADB_PORT", "3306")),
-        "user": os.environ.get("MARIADB_USER", "hermes_user"),
-        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
-        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
-        "charset": "utf8mb4",
-        "connect_timeout": 5,
-        "autocommit": False,
-    }
-
-
-def connect_mariadb_with_backoff(
-    max_attempts: int = 20,
-    base_delay: float = 0.5,
-    max_delay: float = 10.0,
-    jitter: float = 0.25,
-) -> pymysql.connections.Connection:
-    cfg = get_mariadb_config()
-    last_exc: Exception | None = None
-
-    for attempt in range(1, max_attempts + 1):
-        conn = None
-        try:
-            conn = pymysql.connect(**cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-            return conn
-        except Exception as exc:
-            last_exc = exc
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            if attempt == max_attempts:
-                break
-
-            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
-            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
-            print(
-                f"[DB_WAIT] Falha ao conectar ao MariaDB (tentativa {attempt}/{max_attempts}): {exc}. "
-                f"Nova tentativa em {sleep_time:.2f}s...",
-                file=sys.stderr,
-            )
-            time.sleep(sleep_time)
-
-    assert last_exc is not None
-    raise last_exc
+"""
+Este monitor do asterisk assume que as emergencias ja existem no banco de dados e apenas encontra seus diretórios com áudios.
+Essas emergencias devem ter o id_emergencia e o asterisk_id, que equivale ao linkedid do asterisk.
+"""
 
 
 def get_audios_storage_base_dir() -> str:
@@ -104,6 +70,8 @@ class CallMonitor:
         self.mix_dir = "/tmp/None-mix"
         self.atendente_dir = "/tmp/None-atendente"
         self.solicitante_dir = "/tmp/None-solicitante"
+        self.atendente_dir2 = "/tmp/None-agente"
+        self.solicitante_dir2 = "/tmp/None-cliente"
         self.inserted_audios = set()
 
     def find_call_dir(self):
@@ -146,12 +114,16 @@ class CallMonitor:
                 .replace("-mix", "")
                 .replace("-atendente", "")
                 .replace("-solicitante", "")
+                .replace("-cliente", "")
+                .replace("-agente", "")
             )
             self.mix_dir = self.base_call_dir + "-mix"
             if "q-" in self.base_call_dir:
                 self.mix_dir = self.base_call_dir
             self.atendente_dir = self.base_call_dir + "-atendente"
+            self.atendente_dir2 = self.base_call_dir + "-agente"
             self.solicitante_dir = self.base_call_dir + "-solicitante"
+            self.solicitante_dir2 = self.base_call_dir + "-cliente"
 
     @property
     def all_channels_dir(self):
@@ -165,40 +137,45 @@ class CallMonitor:
             )
 
     def is_dual_channel(self):
-        if os.path.exists(self.atendente_dir) and os.path.exists(self.solicitante_dir):
-            return True
+        if os.path.exists(self.atendente_dir) or os.path.exists(self.atendente_dir2):
+            if os.path.exists(self.solicitante_dir) or os.path.exists(self.solicitante_dir2):
+                return True
         return False
 
     def get_channels(self):
         if self.is_dual_channel():
+            atd = self.atendente_dir
+            if not os.path.exists(self.atendente_dir):
+                atd = self.atendente_dir2
+            sol = self.solicitante_dir
+            if not os.path.exists(self.solicitante_dir):
+                sol = self.solicitante_dir2
             return [
-                ["Atendente", self.atendente_dir],
-                ["Solicitante", self.solicitante_dir],
+                ["Atendente", atd],
+                ["Solicitante", sol],
             ]
         else:
             return [[None, self.all_channels_dir]]
 
-    def insert_previous_audios(self, db_conn):
-        with db_conn.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT audio_path
-                FROM emergency_audios
-                WHERE id_emergencia = %s
-                """,
-                (self.id_emergencia,),
-            )
-            audio_paths_result = cursor.fetchall()
-
+    def insert_previous_audios(self):
+        audio_paths_result = fetch_all(
+            """
+            SELECT audio_path
+            FROM emergency_audios
+            WHERE id_emergencia = %s
+            """,
+            (self.id_emergencia,),
+            log_prefix="ASTERISK_MONITOR",
+        )
         if audio_paths_result:
             audios_in_db = {
-                os.path.basename(row[0]) for row in audio_paths_result if row[0]
+                os.path.basename(row[0]) for row in audio_paths_result if row and row[0]
             }
         else:
             audios_in_db = set()
         self.inserted_audios.update(audios_in_db)
 
-    def load_audios(self, db_conn):
+    def load_audios(self):
         try:
             self.find_call_dir()
             _ = self.get_channels()
@@ -264,35 +241,34 @@ class CallMonitor:
                         copyfile(w, audio_copy_path)
 
                         try:
-                            with db_conn.cursor() as cursor:
-                                cursor.execute(
-                                    """
-                                    INSERT INTO emergency_audios (
-                                        id,
-                                        id_emergencia,
-                                        start_time,
-                                        transcription_status,
-                                        sampling_rate,
-                                        audio_length_seconds,
-                                        audio_path,
-                                        channel
+                            with db_transaction(log_prefix="ASTERISK_MONITOR") as conn:
+                                with conn.cursor() as cursor:
+                                    cursor.execute(
+                                        """
+                                        INSERT INTO emergency_audios (
+                                            id,
+                                            id_emergencia,
+                                            start_time,
+                                            transcription_status,
+                                            sampling_rate,
+                                            audio_length_seconds,
+                                            audio_path,
+                                            channel
+                                        )
+                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                        """,
+                                        (
+                                            audio_id,
+                                            id_emergencia,
+                                            start_time_dt,
+                                            0,
+                                            int(sr),
+                                            float(audio_duration),
+                                            audio_copy_path,
+                                            channel_name,
+                                        ),
                                     )
-                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                                    """,
-                                    (
-                                        audio_id,
-                                        id_emergencia,
-                                        start_time_dt,
-                                        0,
-                                        int(sr),
-                                        float(audio_duration),
-                                        audio_copy_path,
-                                        channel_name,
-                                    ),
-                                )
-                            db_conn.commit()
                         except Exception:
-                            db_conn.rollback()
                             if os.path.exists(audio_copy_path):
                                 try:
                                     os.remove(audio_copy_path)
@@ -316,19 +292,17 @@ class AsteriskMonitor:
         self.dirs_to_ignore = set()
         print("Monitor created!", file=sys.stderr)
 
-    def list_calls(self, db_conn):
-        with db_conn.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT source_phone_number, destination_phone_number, asterisk_id, id
-                FROM emergencies
-                WHERE end_time IS NULL
-                """
-            )
-            query_results = cursor.fetchall()
-
+    def list_calls(self):
+        query_results = fetch_all(
+            """
+            SELECT source_phone_number, destination_phone_number, asterisk_id, id
+            FROM emergencies
+            WHERE end_time IS NULL
+            """,
+            log_prefix="ASTERISK_MONITOR",
+        )
         print("Calls listing cycle:", file=sys.stderr)
-        for open_call in query_results:
+        for open_call in query_results or []:
             source_phone_number, destination_phone_number, asterisk_id, em_id = (
                 open_call
             )
@@ -356,7 +330,7 @@ class AsteriskMonitor:
                             file_stable_seconds=self.file_stable_seconds,
                         )
                         new_call.find_call_dir()
-                        new_call.insert_previous_audios(db_conn)
+                        new_call.insert_previous_audios()
                         self.calls[em_id] = new_call
                         print("\tCall added to self.calls:", self.calls, file=sys.stderr)
                     except Exception as e:
@@ -373,18 +347,16 @@ class AsteriskMonitor:
     def monitor_recordings(self):
         while self.stop_signal.value == 0:
             operations_start = time.time()
-            db_conn = None
             try:
-                db_conn = connect_mariadb_with_backoff()
                 print("Polling Asterisk recordings directory...", file=sys.stderr)
-                self.list_calls(db_conn)
+                self.list_calls()
                 print("Inserting new audios into database...", file=sys.stderr)
                 for em_id, call in self.calls.items():
                     try:
                         print("Loading audios for call:", em_id, file=sys.stderr)
                         channels = call.get_channels()
                         print("Channels for call:", channels, file=sys.stderr)
-                        call.load_audios(db_conn)
+                        call.load_audios()
                     except Exception as e:
                         print(
                             "Error loading audios for call:",
@@ -399,12 +371,6 @@ class AsteriskMonitor:
                     f"[ASTERISK_MONITOR ERROR] Falha no ciclo de polling/conexão MariaDB: {e}",
                     file=sys.stderr,
                 )
-            finally:
-                if db_conn is not None:
-                    try:
-                        db_conn.close()
-                    except Exception:
-                        pass
 
             operations_duration = time.time() - operations_start
             time_left = self.poll_interval_ms - operations_duration * 1000
