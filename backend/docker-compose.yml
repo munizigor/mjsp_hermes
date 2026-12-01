@@ -20,8 +20,6 @@ services:
       MARIADB_USER: ${MARIADB_USER:-hermes_user}
       MARIADB_PASSWORD: ${MARIADB_PASSWORD:-hermes_pass}
       TZ: ${TZ:-America/Sao_Paulo}
-    ports:
-      - "${MARIADB_PORT:-3306}:3306"
     volumes:
       - mariadb_data_vol:/var/lib/mysql
       - ./src/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
