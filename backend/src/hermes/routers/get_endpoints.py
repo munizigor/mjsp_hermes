@@ -1,70 +1,13 @@
 from datetime import datetime
 import json
-import os
-import random
-import sys
-import time
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-import pymysql
 
+import db
 from util import summarize_context
 
 router = APIRouter()
-
-
-def _get_mariadb_config() -> dict:
-    return {
-        "host": os.environ.get("MARIADB_HOST", "mariadb"),
-        "port": int(os.environ.get("MARIADB_PORT", "3306")),
-        "user": os.environ.get("MARIADB_USER", "hermes_user"),
-        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
-        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
-        "charset": "utf8mb4",
-        "connect_timeout": 5,
-        "autocommit": False,
-    }
-
-
-def _connect_mariadb_with_backoff(
-    max_attempts: int = 20,
-    base_delay: float = 0.5,
-    max_delay: float = 10.0,
-    jitter: float = 0.25,
-) -> pymysql.connections.Connection:
-    cfg = _get_mariadb_config()
-    last_exc: Exception | None = None
-
-    for attempt in range(1, max_attempts + 1):
-        conn = None
-        try:
-            conn = pymysql.connect(**cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-            return conn
-        except Exception as exc:
-            last_exc = exc
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            if attempt == max_attempts:
-                break
-
-            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
-            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
-            print(
-                f"[HERMES_GET_ROUTER_DB] MariaDB indisponível (tentativa {attempt}/{max_attempts}): {exc}. "
-                f"Nova tentativa em {sleep_time:.2f}s...",
-                file=sys.stderr,
-            )
-            time.sleep(sleep_time)
-
-    assert last_exc is not None
-    raise last_exc
 
 
 def _to_float_timestamp(val) -> float:
@@ -88,9 +31,7 @@ def get_transcriptions(id_emergencia: int) -> dict:
     """
     Get the full transcription for a specific emergency.
     """
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute(
                 """
@@ -102,12 +43,6 @@ def get_transcriptions(id_emergencia: int) -> dict:
                 (id_emergencia,),
             )
             transcript_parts = cursor.fetchall()
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     full_transcription = []
     if transcript_parts:
@@ -133,9 +68,7 @@ def get_all_inference_results(id_emergencia: int) -> dict:
     """
     Get all inference results for a specific emergency.
     """
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute(
                 "SELECT * FROM resultados_inferencia WHERE id_emergencia = %s",
@@ -144,11 +77,6 @@ def get_all_inference_results(id_emergencia: int) -> dict:
             inference_rows = cursor.fetchall()
             inference_columns = [
                 desc[0] for desc in (cursor.description or [])
-            ]
-
-            inference_results = [
-                {inference_columns[n]: row[n] for n in range(len(inference_columns))}
-                for row in (inference_rows or [])
             ]
 
             cursor.execute(
@@ -161,15 +89,12 @@ def get_all_inference_results(id_emergencia: int) -> dict:
                 (id_emergencia,),
             )
             transcript_parts = cursor.fetchall()
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
-    if not transcript_parts:
-        transcript_parts = []
+    inference_results = [
+        {inference_columns[n]: row[n] for n in range(len(inference_columns))}
+        for row in (inference_rows or [])
+    ]
+    transcript_parts = transcript_parts or []
 
     if len(transcript_parts) > 0:
         full_transcription = "\n".join(
@@ -208,19 +133,11 @@ def get_all_inference_results(id_emergencia: int) -> dict:
 
 @router.get("/get_cluster_metrics/", response_class=JSONResponse)
 def get_cluster_metrics() -> dict:
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute("SELECT * FROM metrics")
             columns = [description[0] for description in (cursor.description or [])]
             metrics = cursor.fetchall()
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     result = [{c: m[i] for i, c in enumerate(columns)} for m in (metrics or [])]
     for r in result:

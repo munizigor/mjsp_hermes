@@ -1,65 +1,11 @@
 from datetime import datetime
-import os
-import random
-import sys
-import time
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-import pymysql
 
+import db
 
-def _get_mariadb_config() -> dict:
-    return {
-        "host": os.environ.get("MARIADB_HOST", "mariadb"),
-        "port": int(os.environ.get("MARIADB_PORT", "3306")),
-        "user": os.environ.get("MARIADB_USER", "hermes_user"),
-        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
-        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
-        "charset": "utf8mb4",
-        "connect_timeout": 5,
-        "autocommit": False,
-    }
-
-
-def _connect_mariadb_with_backoff(
-    max_attempts: int = 20,
-    base_delay: float = 0.5,
-    max_delay: float = 10.0,
-    jitter: float = 0.25,
-) -> pymysql.connections.Connection:
-    cfg = _get_mariadb_config()
-    last_exc: Exception | None = None
-
-    for attempt in range(1, max_attempts + 1):
-        conn = None
-        try:
-            conn = pymysql.connect(**cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-            return conn
-        except Exception as exc:
-            last_exc = exc
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            if attempt == max_attempts:
-                break
-
-            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
-            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
-            print(
-                f"[HERMES_ROUTER_DB] MariaDB indisponível (tentativa {attempt}/{max_attempts}): {exc}. "
-                f"Nova tentativa em {sleep_time:.2f}s...",
-                file=sys.stderr,
-            )
-            time.sleep(sleep_time)
-
-    assert last_exc is not None
-    raise last_exc
+router = APIRouter()
 
 
 def _sort_key_timestamp(val) -> float:
@@ -68,9 +14,6 @@ def _sort_key_timestamp(val) -> float:
     if isinstance(val, (int, float)):
         return float(val)
     return 0.0
-
-
-router = APIRouter()
 
 
 @router.get("/list_emergencies", response_class=JSONResponse)
@@ -95,9 +38,7 @@ def list_emergencies(is_open: bool = None) -> dict:
     else:
         filter_str = "WHERE end_time IS NOT NULL"
 
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute(
                 f"""
@@ -107,12 +48,6 @@ def list_emergencies(is_open: bool = None) -> dict:
                 """
             )
             query_results = cursor.fetchall()
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     if query_results is not None:
         emergencies_list = [
@@ -141,9 +76,7 @@ def get_emergency(id_emergencia: int) -> dict:
         "destination_phone_number",
     ]
 
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute(
                 f"""
@@ -154,12 +87,6 @@ def get_emergency(id_emergencia: int) -> dict:
                 (id_emergencia,),
             )
             query_results = cursor.fetchall()
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     if query_results:
         emergency = {cols[n]: query_results[0][n] for n in range(len(cols))}
@@ -176,9 +103,7 @@ def processing_finished(id_emergencia: int) -> dict:
     Check if the processing of the emergency has finished.
     """
     print("Status de", id_emergencia)
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.get_db_connection() as db_conn:
         with db_conn.cursor() as cursor:
             # Verifica se todos os áudios de uma emergência específica estão transcritos
             query = """
@@ -238,12 +163,6 @@ def processing_finished(id_emergencia: int) -> dict:
                     "descricao": "Sem natureza_decisiva criada",
                 }
             ultimo_contexto_processado = int(ultimo_contexto_processado)
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     diff = transcricao_mais_recente - ultimo_contexto_processado
     if diff > 1:

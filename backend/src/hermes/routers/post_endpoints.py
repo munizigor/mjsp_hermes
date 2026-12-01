@@ -1,69 +1,16 @@
 from datetime import datetime
 import os
-import random
-import sys
 from time import time
+import sys
 from uuid import uuid1
 
 from fastapi import APIRouter, UploadFile
 import librosa
-import pymysql
 import soundfile as sf
 
+import db
+
 router = APIRouter()
-
-
-def _get_mariadb_config() -> dict:
-    return {
-        "host": os.environ.get("MARIADB_HOST", "mariadb"),
-        "port": int(os.environ.get("MARIADB_PORT", "3306")),
-        "user": os.environ.get("MARIADB_USER", "hermes_user"),
-        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
-        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
-        "charset": "utf8mb4",
-        "connect_timeout": 5,
-        "autocommit": False,
-    }
-
-
-def _connect_mariadb_with_backoff(
-    max_attempts: int = 20,
-    base_delay: float = 0.5,
-    max_delay: float = 10.0,
-    jitter: float = 0.25,
-) -> pymysql.connections.Connection:
-    cfg = _get_mariadb_config()
-    last_exc: Exception | None = None
-
-    for attempt in range(1, max_attempts + 1):
-        conn = None
-        try:
-            conn = pymysql.connect(**cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-            return conn
-        except Exception as exc:
-            last_exc = exc
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            if attempt == max_attempts:
-                break
-
-            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
-            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
-            print(
-                f"[HERMES_POST_DB] MariaDB indisponível (tentativa {attempt}/{max_attempts}): {exc}. "
-                f"Nova tentativa em {sleep_time:.2f}s...",
-                file=sys.stderr,
-            )
-            time.sleep(sleep_time)
-
-    assert last_exc is not None
-    raise last_exc
 
 
 def _get_audios_storage_base_dir() -> str:
@@ -88,47 +35,34 @@ def store_transcript(
     now_dt = datetime.now()
     now_ts = float(time())
 
-    db_conn = None
     try:
-        db_conn = _connect_mariadb_with_backoff()
-        with db_conn.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO emergency_transcripts (
-                    id_emergencia,
-                    part,
-                    start_time,
-                    horario_de_transcricao,
-                    transcription_model,
-                    actor
+        with db.db_transaction() as db_conn:
+            with db_conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO emergency_transcripts (
+                        id_emergencia,
+                        part,
+                        start_time,
+                        horario_de_transcricao,
+                        transcription_model,
+                        actor
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        int(id_emergencia),
+                        transcript,
+                        now_dt,
+                        now_ts,
+                        "direct_text",
+                        actor,
+                    ),
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    int(id_emergencia),
-                    transcript,
-                    now_dt,
-                    now_ts,
-                    "direct_text",
-                    actor,
-                ),
-            )
-            new_transcript_id = cursor.lastrowid
-        db_conn.commit()
+                new_transcript_id = cursor.lastrowid
     except Exception as e:
-        if db_conn is not None:
-            try:
-                db_conn.rollback()
-            except Exception:
-                pass
         print("Error storing direct transcription:", e, file=sys.stderr)
         raise
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     return str(new_transcript_id)
 
@@ -197,9 +131,7 @@ async def receive_audio(
 
     print("Saving in audios list")
     now_dt = datetime.now()
-    db_conn = None
-    try:
-        db_conn = _connect_mariadb_with_backoff()
+    with db.db_transaction() as db_conn:
         with db_conn.cursor() as cursor:
             cursor.execute(
                 """
@@ -224,19 +156,5 @@ async def receive_audio(
                     audio_path,
                 ),
             )
-        db_conn.commit()
-    except Exception:
-        if db_conn is not None:
-            try:
-                db_conn.rollback()
-            except Exception:
-                pass
-        raise
-    finally:
-        if db_conn is not None:
-            try:
-                db_conn.close()
-            except Exception:
-                pass
 
     return audio_id

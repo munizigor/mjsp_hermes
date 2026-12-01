@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 import json
 import multiprocessing as mp
 import os
-import random
 import sys
 import threading
 import time
@@ -11,8 +10,8 @@ from uuid import uuid1
 
 from openai import AzureOpenAI
 from pydantic import ValidationError
-import pymysql
 
+import db
 from runners.gliner_utilities import (
     env_vals,
     many_values,
@@ -24,59 +23,6 @@ from runners.gliner_utilities import (
 azure_context_lengths = {
     "gpt-5-nano": 400000,
 }
-
-
-def _get_mariadb_config() -> dict:
-    return {
-        "host": os.environ.get("MARIADB_HOST", "mariadb"),
-        "port": int(os.environ.get("MARIADB_PORT", "3306")),
-        "user": os.environ.get("MARIADB_USER", "hermes_user"),
-        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
-        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
-        "charset": "utf8mb4",
-        "connect_timeout": 5,
-        "autocommit": False,
-    }
-
-
-def _connect_mariadb_with_backoff(
-    max_attempts: int = 25,
-    base_delay: float = 0.5,
-    max_delay: float = 10.0,
-    jitter: float = 0.25,
-) -> pymysql.connections.Connection:
-    cfg = _get_mariadb_config()
-    last_exc: Exception | None = None
-
-    for attempt in range(1, max_attempts + 1):
-        conn = None
-        try:
-            conn = pymysql.connect(**cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-            return conn
-        except Exception as exc:
-            last_exc = exc
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            if attempt == max_attempts:
-                break
-
-            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
-            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
-            print(
-                f"[NER_WORKER_DB] MariaDB indisponível (tentativa {attempt}/{max_attempts}): {exc}. "
-                f"Nova tentativa em {sleep_time:.2f}s...",
-                file=sys.stderr,
-            )
-            time.sleep(sleep_time)
-
-    assert last_exc is not None
-    raise last_exc
 
 
 class InterpretationClient(ABC):
@@ -222,9 +168,7 @@ def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
             modelo_utilizado,
         )
 
-        db_conn = None
-        try:
-            db_conn = _connect_mariadb_with_backoff()
+        with db.db_transaction() as db_conn:
             with db_conn.cursor() as cursor:
                 cursor.execute(
                     f"""
@@ -233,20 +177,6 @@ def save_ner_to_db(to_save: dict, redo_queue: mp.Queue):
                     """,
                     new_line,
                 )
-            db_conn.commit()
-        except Exception:
-            if db_conn is not None:
-                try:
-                    db_conn.rollback()
-                except Exception:
-                    pass
-            raise
-        finally:
-            if db_conn is not None:
-                try:
-                    db_conn.close()
-                except Exception:
-                    pass
     else:
         print("gliner_inference_saver: Error in inference, not saving to DB")
         print(to_save)

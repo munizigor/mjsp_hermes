@@ -1,13 +1,16 @@
+from copy import deepcopy
+from datetime import datetime
+from glob import glob
+import json
+import multiprocessing as mp
 import os
 from shutil import copyfile
-from glob import glob
-import time
-import multiprocessing as mp
 import sys
-import json
+import time
+
 import requests
-from copy import deepcopy
-import sqlite3 as sqlite
+
+import db
 
 PROMETHEUS_READINGS_DIR = "/prometheus_readings"
 
@@ -43,16 +46,9 @@ class TritonMonitor:
         try:
             response = requests.get(url, timeout=5000)
             response.raise_for_status()
-        except Exception as err:
-            '''print(
-                f"TritonMonitor: Failed to get metrics from {url}",
-                "Error:",
-                err,
-                file=sys.stderr,
-            )'''
+        except Exception:
             return {}
 
-        # Dicionário inicial zerado
         data = {
             "cpu_utilization": 0.0,
             "cpu_memory_total_bytes": 0.0,
@@ -80,21 +76,13 @@ class TritonMonitor:
             if "vram_used_mb" in json_resp:
                 val_mb = float(json_resp["vram_used_mb"])
                 data["gpu_memory_used_bytes"] = val_mb * 1024 * 1024
-        except json.JSONDecodeError as err:
-            """print(
-                f"Failed to decode JSON from {url}, using custom metrics server: {err}.",
-                file=sys.stderr,
-            )
-            print("Defaulting to Triton metrics reading", file=sys.stderr)"""
-
-            # Lista temporária para calcular a média de utilização das GPUs
+        except json.JSONDecodeError:
             gpu_util_values = []
 
             for line in response.text.splitlines():
                 if line.startswith("#") or not line.strip():
                     continue
 
-                # Separa a chave (com labels) do valor
                 key_part, value_part = line.rsplit(" ", 1)
 
                 try:
@@ -102,26 +90,19 @@ class TritonMonitor:
                 except ValueError:
                     continue
 
-                # Lógica de extração e agregação
                 if "cpu_utilization" in key_part:
                     data["cpu_utilization"] = value
-
                 elif "cpu_memory_total_bytes" in key_part:
                     data["cpu_memory_total_bytes"] = value
-
                 elif "cpu_memory_used_bytes" in key_part:
                     data["cpu_memory_used_bytes"] = value
-
                 elif "gpu_memory_total_bytes" in key_part:
-                    data["gpu_memory_total_bytes"] += value  # Soma
-
+                    data["gpu_memory_total_bytes"] += value
                 elif "gpu_memory_used_bytes" in key_part:
-                    data["gpu_memory_used_bytes"] += value  # Soma
-
+                    data["gpu_memory_used_bytes"] += value
                 elif "gpu_utilization" in key_part:
-                    gpu_util_values.append(value)  # Guarda para média
+                    gpu_util_values.append(value)
 
-            # Calcula a média da utilização de GPU se houver GPUs detectadas
             if gpu_util_values:
                 data["gpu_utilization"] = sum(gpu_util_values) / len(gpu_util_values)
 
@@ -152,27 +133,13 @@ class VLLMMonitor:
         )
 
     def get_system_metrics(self) -> dict:
-        """
-        (base) pita@hermes-backend:~/repos/hermes-agents$ curl 10.221.112.10:8002/metrics
-            {"cpu_usage_percent":0.0,"gpu_utilization_percent":0,
-            "ram_total_bytes":31535259648,"ram_used_bytes":4435914752,
-            "vram_total_mb":15360,"vram_used_mb":14833}
-        """
         url = f"http://{self.hostname}:{self.port}/metrics"
         try:
             response = requests.get(url, timeout=5000)
             response.raise_for_status()
-        except requests.RequestException as err:
-            '''print(
-                "VLLMMonitor: Failed to get metrics from",
-                url,
-                "Error:",
-                err,
-                file=sys.stderr,
-            )'''
+        except requests.RequestException:
             return {}
 
-        # Dicionário inicial zerado
         data = {
             "cpu_utilization": 0.0,
             "cpu_memory_total_bytes": 0.0,
@@ -201,7 +168,6 @@ class VLLMMonitor:
 
 
 class ClusterMetricsMonitor:
-
     def __init__(
         self,
         triton_hosts,
@@ -223,7 +189,6 @@ class ClusterMetricsMonitor:
         for info in vllm_hosts:
             host = info["hostname"]
             tp = info["servertype"]
-            #port = info["port"]
             host_full_name = f"{host}_{tp}_{metrics_port}"
             self.monitors[host_full_name] = VLLMMonitor(host, tp, metrics_port)
             print("New host:", host_full_name, file=sys.stderr)
@@ -252,7 +217,6 @@ class ClusterMetricsMonitor:
         return readings
 
     def monitor_clusters(self, batch_time=24):
-        sqlite_conn = sqlite.connect(os.environ["SQLITE_DB_PATH"])
         metrics_batch = []
         last_save = time.time()
 
@@ -267,36 +231,27 @@ class ClusterMetricsMonitor:
             "INSERT INTO metrics ("
             + ", ".join(monitor_columns)
             + ") VALUES ("
-            + ", ".join(["?" for _ in monitor_columns])
+            + ", ".join(["%s" for _ in monitor_columns])
             + ")"
         )
 
         while self.stop_signal.value == 0:
             now = time.time()
+            now_dt = datetime.fromtimestamp(now)
             current_readings = self.get_metrics()
             for host_full_name, metrics in current_readings.items():
                 if not metrics:
-                    """print(
-                        "Monitor: Host",
-                        host_full_name,
-                        "returned None",
-                        file=sys.stderr,
-                    )"""
                     continue
                 non_null_values = [
-                    v for v in metrics.values() if v not in ["", "None", None, "[]", []]
+                    v
+                    for v in metrics.values()
+                    if v not in ["", "None", None, "[]", []]
                 ]
                 if len(non_null_values) == 0:
-                    """print(
-                        "Monitor: Host",
-                        host_full_name,
-                        "returned no metrics",
-                        file=sys.stderr,
-                    )"""
                     continue
                 host = host_full_name.split("_")[0]
                 row = {
-                    "readings_time": str(now),
+                    "readings_time": now_dt,
                     "hostname": host,
                     "server_type": metrics["server_type"],
                     "inference_type": metrics["inference_type"],
@@ -306,37 +261,38 @@ class ClusterMetricsMonitor:
                     ensure_ascii=False,
                     indent=0,
                 )
-                # print(row, file=sys.stderr)
-                if not '"None"' in row["metrics_dict"]:
+                if '"None"' not in row["metrics_dict"]:
                     metrics_batch.append(row)
-                else:
-                    # print("Not including row due to 'None' values", file=sys.stderr)
-                    pass
 
             if time.time() - last_save >= batch_time:
                 if len(metrics_batch) > 0:
-                    cursor = sqlite_conn.cursor()
-                    # convert dicts to tuples
                     insert_tuples = [
-                        tuple([metrics[c] for c in monitor_columns])
-                        for metrics in metrics_batch
+                        tuple([m[c] for c in monitor_columns])
+                        for m in metrics_batch
                     ]
-                    # insert into db
-                    print(
-                        "Monitor: Saving",
-                        len(insert_tuples),
-                        "readings",
-                        file=sys.stderr,
-                    )
-                    cursor.executemany(sql_insert_cmd, insert_tuples)
-                    sqlite_conn.commit()
-
-                    metrics_batch = []
+                    try:
+                        with db.db_transaction() as db_conn:
+                            with db_conn.cursor() as cursor:
+                                cursor.executemany(sql_insert_cmd, insert_tuples)
+                        print(
+                            "Monitor: Saving",
+                            len(insert_tuples),
+                            "readings",
+                            file=sys.stderr,
+                        )
+                        metrics_batch = []
+                        last_save = time.time()
+                    except Exception as err:
+                        print(
+                            f"[CLUSTERS_MONITOR_DB] Erro ao salvar métricas no MariaDB: {err}",
+                            file=sys.stderr,
+                        )
+                else:
                     last_save = time.time()
+
             operations_time = time.time() - now
             remaining_time = self.poll_interval_ms - operations_time * 1000
             if remaining_time > 0:
-                # print("Monitor: Waiting", remaining_time, "ms", file=sys.stderr)
                 time.sleep(remaining_time / 1000.0)
 
     def stop(self):
@@ -344,13 +300,11 @@ class ClusterMetricsMonitor:
 
 
 def start_clusters_monitor(triton_hosts, vllm_hosts, flask_hosts, metrics_port):
-
     monitor = ClusterMetricsMonitor(
         triton_hosts, vllm_hosts, flask_hosts, metrics_port=metrics_port
     )
     stop_signal = monitor.stop_signal
 
-    # Start process to monitor metrics, without blocking
     monitor_process = mp.Process(target=monitor.monitor_clusters)
     monitor_process.start()
     print("Metrics Monitor started!", file=sys.stderr)
@@ -361,14 +315,19 @@ def start_clusters_monitor(triton_hosts, vllm_hosts, flask_hosts, metrics_port):
 def read_all_prometheus_readings():
     readings = []
     for filename in glob(os.path.join(PROMETHEUS_READINGS_DIR, "*.tsv")):
-        with open(filename, "r") as f:
-            readings.extend(f.read())
+        with open(filename, "r", encoding="utf-8") as f:
+            readings.append(f.read())
     tsv_lines = []
     for reading in readings:
         lines = reading.split("\n")
-        line_with_cols = {
-            {prometheus_columns[i]: val for i, val in enumerate(rawline.split("\t"))}
-            for rawline in lines
-        }
-        tsv_lines.extend(line_with_cols)
+        for rawline in lines:
+            if not rawline.strip():
+                continue
+            parts = rawline.split("\t")
+            line_with_cols = {
+                prometheus_columns[i]: val
+                for i, val in enumerate(parts)
+                if i < len(prometheus_columns)
+            }
+            tsv_lines.append(line_with_cols)
     return tsv_lines

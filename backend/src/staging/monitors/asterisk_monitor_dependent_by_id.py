@@ -1,37 +1,78 @@
-import os
-from shutil import copyfile
+from datetime import datetime
 from glob import glob
-import time
-import sqlite3 as sqlite
-from uuid import uuid1
 import multiprocessing as mp
+import os
+import random
+from shutil import copyfile
 import sys
+import time
+from uuid import uuid1
 
+import pymysql
 import soundfile as sf
 
 ALLOW_MONO_CHANNEL = True
-"""
-Diretórios: /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-mix, 
-    /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-solicitante,
-    /asterisk_recordings/1794926304.45-102-20251107-113825-1762549896.161-atendente;
-    /asterisk_recordings/{asterisk_id}-{caller}-{call_date}-{call_hour}-{call_timestamp}-{mix|solicitante|atendente};
-Arquivos:
-    1794926304.45-102-20251107-113825-1762549896.161-solicitante:
-    segment_20251107-174619_0.wav  segment_20251107-174639_4.wav  segment_20251107-174712_8.wav
-    segment_20251107-174629_1.wav  segment_20251107-174643_5.wav  segment_20251107-174714_9.wav
-    segment_20251107-174635_2.wav  segment_20251107-174702_6.wav
-    segment_20251107-174637_3.wav  segment_20251107-174704_7.wav
 
-    /asterisk_recordings/{asterisk_id}-{caller}-{call_date}-{call_hour}-{call_timestamp}-{mix|solicitante|atendente}/segment_{call_date}-{seg_id}.wav
-"""
 
-"""
-Este monitor do asterisk assume que as emergencias ja existem no banco de dados e apenas encontra seus diretórios com áudios.
-Essas emergencias devem ter o id_emergencia e o asterisk_id, que equivale ao linkedid do asterisk.
-"""
+def get_mariadb_config() -> dict:
+    return {
+        "host": os.environ.get("MARIADB_HOST", "mariadb"),
+        "port": int(os.environ.get("MARIADB_PORT", "3306")),
+        "user": os.environ.get("MARIADB_USER", "hermes_user"),
+        "password": os.environ.get("MARIADB_PASSWORD", "hermes_pass"),
+        "database": os.environ.get("MARIADB_DATABASE", "hermes_staging"),
+        "charset": "utf8mb4",
+        "connect_timeout": 5,
+        "autocommit": False,
+    }
 
-def is_file_ready(path, file_stable_seconds):
-    """Retorna True se o arquivo existe, tem tamanho > 0 e não foi modificado
+
+def connect_mariadb_with_backoff(
+    max_attempts: int = 20,
+    base_delay: float = 0.5,
+    max_delay: float = 10.0,
+    jitter: float = 0.25,
+) -> pymysql.connections.Connection:
+    cfg = get_mariadb_config()
+    last_exc: Exception | None = None
+
+    for attempt in range(1, max_attempts + 1):
+        conn = None
+        try:
+            conn = pymysql.connect(**cfg)
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+            return conn
+        except Exception as exc:
+            last_exc = exc
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if attempt == max_attempts:
+                break
+
+            exp_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+            sleep_time = max(0.1, exp_delay + random.uniform(-jitter, jitter))
+            print(
+                f"[DB_WAIT] Falha ao conectar ao MariaDB (tentativa {attempt}/{max_attempts}): {exc}. "
+                f"Nova tentativa em {sleep_time:.2f}s...",
+                file=sys.stderr,
+            )
+            time.sleep(sleep_time)
+
+    assert last_exc is not None
+    raise last_exc
+
+
+def get_audios_storage_base_dir() -> str:
+    return os.environ.get("AUDIOS_STORAGE_DIR", "/app/sqlite_data")
+
+
+def is_file_ready(path: str, file_stable_seconds: float) -> bool:
+    """Retorna True se o arquivo existe, tem tamanho maior que 0 e não foi modificado
     nos últimos file_stable_seconds segundos."""
     try:
         st = os.stat(path)
@@ -41,6 +82,7 @@ def is_file_ready(path, file_stable_seconds):
         return False
     age = time.time() - st.st_mtime
     return age >= file_stable_seconds
+
 
 class CallMonitor:
     def __init__(
@@ -136,107 +178,129 @@ class CallMonitor:
         else:
             return [[None, self.all_channels_dir]]
 
-    def insert_previous_audios(self, sqlite_conn):
-        cursor = sqlite_conn.cursor()
-        audio_paths_result = cursor.execute(
-            """
-            SELECT audio_path
-            FROM emergency_audios
-            WHERE id_emergencia = ?  
-        """,
-            (self.id_emergencia,),
-        ).fetchall()
-        if audio_paths_result is not None:
-            audios_in_db = set([os.path.basename(row[0]) for row in audio_paths_result])
+    def insert_previous_audios(self, db_conn):
+        with db_conn.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT audio_path
+                FROM emergency_audios
+                WHERE id_emergencia = %s
+                """,
+                (self.id_emergencia,),
+            )
+            audio_paths_result = cursor.fetchall()
+
+        if audio_paths_result:
+            audios_in_db = {
+                os.path.basename(row[0]) for row in audio_paths_result if row[0]
+            }
         else:
             audios_in_db = set()
         self.inserted_audios.update(audios_in_db)
-        cursor.close()
 
-    def load_audios(self, sqlite_conn):
+    def load_audios(self, db_conn):
         try:
             self.find_call_dir()
-            channels = self.get_channels()
+            _ = self.get_channels()
         except Exception as e:
             print("Error getting all channels dir:", e, file=sys.stderr)
             return
 
-        if self.base_call_dir != None:
+        if self.base_call_dir is not None:
             for channel_name, channel_dir in self.get_channels():
-                if channel_name == None:
-                    if not ALLOW_MONO_CHANNEL:
-                        continue
-                # print('Reading channel:', channel_dir)
+                if channel_name is None and not ALLOW_MONO_CHANNEL:
+                    continue
 
                 wavs = glob(os.path.join(channel_dir, "segment_*.wav"))
                 for w in wavs:
-                    # print(w)
                     filename = os.path.basename(w)
                     if filename in self.inserted_audios:
-                        pass
-                    elif filename in self.inserted_audios:
-                        self.inserted_audios.add(filename)
-                    else:
-                        # verificar se o arquivo parece estar finalizado (não sendo escrito)
-                        if not self._is_file_ready(w):
-                            # pular; ficará para a próxima varredura
-                            # não marcar como inserido para tentar novamente depois
-                            print(
-                                "Arquivo ainda em escrita, pulando por enquanto:",
-                                w,
-                                file=sys.stderr,
-                            )
-                            continue
+                        continue
 
-                        audio_id = str(uuid1())
-                        id_emergencia = self.id_emergencia
-                        date_str = filename.split("_")[1]
-                        # tentar ler o arquivo de áudio com tratamento de exceção
+                    if not is_file_ready(w, self.file_stable_seconds):
+                        print(
+                            "Arquivo ainda em escrita, pulando por enquanto:",
+                            w,
+                            file=sys.stderr,
+                        )
+                        continue
+
+                    audio_id = str(uuid1())
+                    id_emergencia = self.id_emergencia
+                    date_str = filename.split("_")[1]
+                    try:
+                        print("Loading", w, date_str, file=sys.stderr)
+                        dia, hora = date_str.split("-")  # YYYYMMDD HHMMSS
+                        start_time_dt = datetime.strptime(
+                            f"{dia} {hora}", "%Y%m%d %H%M%S"
+                        )
+                        y, sr = sf.read(w)
+                    except Exception as e:
+                        print(
+                            "Não foi possível ler o arquivo (pular por enquanto):",
+                            w,
+                            str(e),
+                            file=sys.stderr,
+                        )
+                        continue
+
+                    audio_duration = len(y) / sr
+                    if audio_duration > 1:
+                        db_audios_dir = os.path.join(
+                            get_audios_storage_base_dir(),
+                            str(id_emergencia),
+                        )
+                        audio_copy_path = os.path.join(db_audios_dir, filename)
+                        print(
+                            "Original audio shape:",
+                            y.shape,
+                            "Sample rate:",
+                            sr,
+                            "Data type:",
+                            y.dtype,
+                            file=sys.stderr,
+                        )
+                        os.makedirs(db_audios_dir, exist_ok=True)
+                        copyfile(w, audio_copy_path)
+
                         try:
-                            print("Loading", w, date_str, file=sys.stderr)
-                            dia, hora = date_str.split("-")  # YYYYMMDD HHMMSS
-                            start_time = time.strptime(f"{dia} {hora}", "%Y%m%d %H%M%S")
-                            start_time_float = time.mktime(start_time)
-                            y, sr = sf.read(w)
-                        except Exception as e:
-                            # se ainda não for legível, pular e tentar novamente depois
-                            print(
-                                "Não foi possível ler o arquivo (pular por enquanto):",
-                                w,
-                                str(e),
-                                file=sys.stderr,
-                            )
-                            continue
-                        audio_duration = len(y) / sr
-                        if audio_duration > 1:
-                            db_audios_dir = os.path.join(
-                                os.path.dirname(os.environ["SQLITE_DB_PATH"]),
-                                str(id_emergencia),
-                            )
-                            audio_copy_path = db_audios_dir + "/" + filename
-                            print(
-                                "Original audio shape:",
-                                y.shape,
-                                "Sample rate:",
-                                sr,
-                                "Data type:",
-                                y.dtype,
-                                file=sys.stderr,
-                            )
-                            cursor = sqlite_conn.cursor()
-                            insert_str = f"""
-                                INSERT INTO emergency_audios (id, id_emergencia, start_time, transcription_status, sampling_rate, audio_length_seconds, audio_path, channel) 
-                                    VALUES ('{audio_id}', {id_emergencia}, {start_time_float}, {0}, {sr}, {audio_duration}, '{audio_copy_path}', '{channel_name}')
-                            """
-                            # print(insert_str)
-                            cursor.execute(insert_str)
-                            new_audio_id = cursor.lastrowid
+                            with db_conn.cursor() as cursor:
+                                cursor.execute(
+                                    """
+                                    INSERT INTO emergency_audios (
+                                        id,
+                                        id_emergencia,
+                                        start_time,
+                                        transcription_status,
+                                        sampling_rate,
+                                        audio_length_seconds,
+                                        audio_path,
+                                        channel
+                                    )
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                    """,
+                                    (
+                                        audio_id,
+                                        id_emergencia,
+                                        start_time_dt,
+                                        0,
+                                        int(sr),
+                                        float(audio_duration),
+                                        audio_copy_path,
+                                        channel_name,
+                                    ),
+                                )
+                            db_conn.commit()
+                        except Exception:
+                            db_conn.rollback()
+                            if os.path.exists(audio_copy_path):
+                                try:
+                                    os.remove(audio_copy_path)
+                                except OSError:
+                                    pass
+                            raise
 
-                            if not os.path.exists(db_audios_dir):
-                                os.mkdir(db_audios_dir)
-                            copyfile(w, audio_copy_path)
-                            sqlite_conn.commit()
-                        self.inserted_audios.add(filename)
+                    self.inserted_audios.add(filename)
 
 
 class AsteriskMonitor:
@@ -252,15 +316,17 @@ class AsteriskMonitor:
         self.dirs_to_ignore = set()
         print("Monitor created!", file=sys.stderr)
 
-    def list_calls(self, sqlite_conn):
-        cursor = sqlite_conn.cursor()
-        query_results = cursor.execute(
-            """
-            SELECT source_phone_number, destination_phone_number, asterisk_id, id 
-            FROM emergencies 
-            WHERE end_time IS NULL
-        """
-        ).fetchall()
+    def list_calls(self, db_conn):
+        with db_conn.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT source_phone_number, destination_phone_number, asterisk_id, id
+                FROM emergencies
+                WHERE end_time IS NULL
+                """
+            )
+            query_results = cursor.fetchall()
+
         print("Calls listing cycle:", file=sys.stderr)
         for open_call in query_results:
             source_phone_number, destination_phone_number, asterisk_id, em_id = (
@@ -279,10 +345,7 @@ class AsteriskMonitor:
                     [type(x) for x in open_call],
                     file=sys.stderr,
                 )
-                if (
-                    source_phone_number is not None
-                    and asterisk_id is not None
-                ):
+                if source_phone_number is not None and asterisk_id is not None:
                     try:
                         new_call = CallMonitor(
                             self.directory,
@@ -293,7 +356,7 @@ class AsteriskMonitor:
                             file_stable_seconds=self.file_stable_seconds,
                         )
                         new_call.find_call_dir()
-                        new_call.insert_previous_audios(sqlite_conn)
+                        new_call.insert_previous_audios(db_conn)
                         self.calls[em_id] = new_call
                         print("\tCall added to self.calls:", self.calls, file=sys.stderr)
                     except Exception as e:
@@ -304,35 +367,46 @@ class AsteriskMonitor:
                     print(
                         "\tCall has no source or no asterisk_id, cannot track:",
                         open_call,
+                        file=sys.stderr,
                     )
 
     def monitor_recordings(self):
-        # Logic to monitor the Asterisk recordings directory
         while self.stop_signal.value == 0:
             operations_start = time.time()
-            sqlite_conn = sqlite.connect(os.environ["SQLITE_DB_PATH"])
-            print("Polling Asterisk recordings directory...", file=sys.stderr)
-            self.list_calls(sqlite_conn)
-            # print('Linking calls to emergencies...', file=sys.stderr)
-            print("Inserting new audios into database...", file=sys.stderr)
-            for em_id, call in self.calls.items():
-                try:
-                    print("Loading audios for call:", em_id, file=sys.stderr)
-                    channels = call.get_channels()
-                    print("Channels for call:", channels, file=sys.stderr)
-                    call.load_audios(sqlite_conn)
-                except Exception as e:
-                    print(
-                        "Error loading audios for call:",
-                        em_id,
-                        "Error:",
-                        e,
-                        file=sys.stderr,
-                    )
-                    continue
-            sqlite_conn.close()
+            db_conn = None
+            try:
+                db_conn = connect_mariadb_with_backoff()
+                print("Polling Asterisk recordings directory...", file=sys.stderr)
+                self.list_calls(db_conn)
+                print("Inserting new audios into database...", file=sys.stderr)
+                for em_id, call in self.calls.items():
+                    try:
+                        print("Loading audios for call:", em_id, file=sys.stderr)
+                        channels = call.get_channels()
+                        print("Channels for call:", channels, file=sys.stderr)
+                        call.load_audios(db_conn)
+                    except Exception as e:
+                        print(
+                            "Error loading audios for call:",
+                            em_id,
+                            "Error:",
+                            e,
+                            file=sys.stderr,
+                        )
+                        continue
+            except Exception as e:
+                print(
+                    f"[ASTERISK_MONITOR ERROR] Falha no ciclo de polling/conexão MariaDB: {e}",
+                    file=sys.stderr,
+                )
+            finally:
+                if db_conn is not None:
+                    try:
+                        db_conn.close()
+                    except Exception:
+                        pass
+
             operations_duration = time.time() - operations_start
-            # print('Asterisk Monitor operations duration:', operations_duration, file=sys.stderr)
             time_left = self.poll_interval_ms - operations_duration * 1000
             if time_left > 0:
                 time.sleep(time_left / 1000.0)
@@ -343,11 +417,9 @@ class AsteriskMonitor:
 
 
 def start_asterisk_monitor(recordings_dir: str):
-
     monitor = AsteriskMonitor(directory=recordings_dir)
     stop_signal = monitor.stop_signal
 
-    # Start process to monitor recordings, without blocking
     monitor_process = mp.Process(target=monitor.monitor_recordings)
     monitor_process.start()
     print("Monitor started!", file=sys.stderr)
