@@ -19,7 +19,7 @@ def _fetch_all(query: str, params: tuple = ()) -> list:
     return list(rows) if rows is not None else []
 
 
-def ultimos_horarios_de_transcricao(sqlite_path: str | None = None):
+def ultimos_horarios_de_transcricao():
     query = """
         SELECT
             e.id AS emergency_id,
@@ -40,7 +40,7 @@ def ultimos_horarios_de_transcricao(sqlite_path: str | None = None):
     ]
 
 
-def horario_ultima_ner(sqlite_path: str | None, em_id: int):
+def horario_ultima_ner(em_id: int):
     horario_contexto = _fetch_all(
         """
         SELECT horario_contexto
@@ -55,14 +55,14 @@ def horario_ultima_ner(sqlite_path: str | None, em_id: int):
     return 0
 
 
-def emergencias_nao_analizadas(sqlite_path: str | None = None):
-    horarios_ultimas_transcricoes = ultimos_horarios_de_transcricao(sqlite_path)
+def emergencias_nao_analizadas():
+    horarios_ultimas_transcricoes = ultimos_horarios_de_transcricao()
     emergencias = []
     for h in horarios_ultimas_transcricoes:
         id_emergencia = int(h["id_emergencia"])
         if h["ultimo_horario_de_transcricao"] is not None:
             ultimo_horario = float(h["ultimo_horario_de_transcricao"])
-            horario_ner = horario_ultima_ner(sqlite_path, id_emergencia)
+            horario_ner = horario_ultima_ner(id_emergencia)
             if horario_ner < ultimo_horario:
                 emergencias.append([id_emergencia, horario_ner])
 
@@ -70,7 +70,7 @@ def emergencias_nao_analizadas(sqlite_path: str | None = None):
     return [x[0] for x in emergencias]
 
 
-def coletar_transcricao(sqlite_path: str | None, em_id: int):
+def coletar_transcricao(em_id: int):
     transcript_parts = _fetch_all(
         """
         SELECT et.part, et.horario_de_transcricao
@@ -89,7 +89,7 @@ def coletar_transcricao(sqlite_path: str | None, em_id: int):
 
 
 def worker_sequence_workload(
-    transcript_queue, sqlite_path: str | None, running_flag, redo_queue
+    transcript_queue, running_flag, redo_queue
 ):
     running_flag.value = 1
     print("Esperando para realizar NERs...")
@@ -98,14 +98,14 @@ def worker_sequence_workload(
     try:
         while running_flag.value == 1:
             ner_feita = False
-            em_ids = emergencias_nao_analizadas(sqlite_path)
+            em_ids = emergencias_nao_analizadas()
             not_processing = [em for em in em_ids if em not in processando]
 
             if len(not_processing) > 0:
                 para_processar = []
                 tempo_atual = time.time()
                 for em_id in not_processing:
-                    texto, horario = coletar_transcricao(sqlite_path, em_id)
+                    texto, horario = coletar_transcricao(em_id)
                     para_processar.append(
                         {
                             "id_emergencia": em_id,
@@ -155,7 +155,6 @@ def worker_sequence_workload(
 class NERAgent:
     def __init__(
         self,
-        sqlite_path: str | None = None,
         gliner_mname: str = GLINER_MODEL_NAME,
         n_gliner_workers: int = 1,
         hardware_config: str = "cpu",
@@ -164,7 +163,6 @@ class NERAgent:
         max_tokens=150,
         n_cpus=5,
     ):
-        self.sqlite_path = sqlite_path
         self.stop_flag = False
         self.running = False
         self.label_set_name = label_set_name
@@ -241,11 +239,11 @@ class NERAgent:
 
         sequencer_worker = mp.Process(
             target=worker_sequence_workload,
-            args=(transcript_queue, sqlite_path, running_flag, redo_queue),
+            args=(transcript_queue, running_flag, redo_queue),
         )
         sequencer_worker.start()
 
-        self.initial_test(transcript_queue, result_queue, sqlite_path)
+        self.initial_test(transcript_queue, result_queue)
 
     def stop(self, max_wait: float = 8.0):
         print("Stopping NER agent...")
@@ -255,7 +253,7 @@ class NERAgent:
             max_wait -= 0.5
 
     def initial_test(
-        self, transcript_queue, results_queue, sqlite_path: str | None = None
+        self, transcript_queue, results_queue
     ):
         """
         Initial test to check if the model is working

@@ -32,7 +32,7 @@ class EmergencyInterpreter:
         emb_model,
         hardware_config="cpu",
         embedding_device="cpu",
-        sqlite_path="",
+        #sqlite_path="",
         n_cpus=6,
         max_similar_natures=16,
         b25_weight=0.15,
@@ -44,7 +44,7 @@ class EmergencyInterpreter:
         print(
             f"Iniciando EmergencyInterpreter com: {hardware_config} e {interpreter_type}"
         )
-        self.sqlite_path = sqlite_path
+        #self.sqlite_path = sqlite_path
 
         if interpreter_type in [
             "azure-api",

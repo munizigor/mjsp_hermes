@@ -1,6 +1,9 @@
 import os
 import random
+import secrets
+import shutil
 import signal
+import subprocess
 import sys
 import time
 import pymysql
@@ -76,6 +79,69 @@ def _wait_for_mariadb(
 
 
 ASTERISK_DIR = "/asterisk_recordings"
+PHPMYADMIN_DIR = "/opt/phpmyadmin"
+
+
+def _start_phpmyadmin() -> subprocess.Popen | None:
+    enabled = os.environ.get("PMA_ENABLE", "true").strip().lower()
+    if enabled in ("0", "false", "no"):
+        print("[staging] phpMyAdmin desativado via PMA_ENABLE.")
+        return None
+
+    if not os.path.isdir(PHPMYADMIN_DIR) or shutil.which("php") is None:
+        print(f"[staging] phpMyAdmin não encontrado em {PHPMYADMIN_DIR}; pulando interface web.")
+        return None
+
+    env = os.environ.copy()
+    secret = env.get("PMA_BLOWFISH_SECRET", "")
+    if len(secret.encode("utf-8")) != 32:
+        env["PMA_BLOWFISH_SECRET"] = secrets.token_hex(16)
+    env.setdefault("PHP_CLI_SERVER_WORKERS", "4")
+
+    bind_addr = env.get("PMA_BIND_ADDR", "0.0.0.0")
+    internal_port = int(env.get("PMA_INTERNAL_PORT", "8080"))
+
+    cmd = [
+        "php",
+        "-d", "error_reporting=E_ALL & ~E_DEPRECATED & ~E_STRICT",
+        "-d", "display_errors=Off",
+        "-d", "upload_max_filesize=128M",
+        "-d", "post_max_size=128M",
+        "-d", "max_execution_time=600",
+        "-d", "memory_limit=256M",
+        "-S", f"{bind_addr}:{internal_port}",
+        "-t", PHPMYADMIN_DIR,
+    ]
+
+    print(f"[staging] Iniciando phpMyAdmin em http://{bind_addr}:{internal_port} ...")
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    time.sleep(0.5)
+    if proc.poll() is not None:
+        raise RuntimeError(f"Falha ao iniciar phpMyAdmin (exit code {proc.returncode}).")
+    return proc
+
+
+def _stop_phpmyadmin(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    print("Stopping phpMyAdmin")
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
 
 
 def main() -> None:
@@ -91,6 +157,7 @@ def main() -> None:
 
     monitor = None
     monitor_process = None
+    pma_process: subprocess.Popen | None = None
     stop_signal = None
     monitor_mode = os.environ.get("ASTERISK_COMM_MODES", "API")
 
@@ -106,6 +173,7 @@ def main() -> None:
     def handle_stop(signum, frame):
         nonlocal stopping
         stopping = True
+        _stop_phpmyadmin(pma_process)
         if stop_signal is not None and monitor_process is not None:
             print("Stopping Asterisk Monitor")
             stop_signal.value = 1
@@ -116,6 +184,8 @@ def main() -> None:
     signal.signal(signal.SIGINT, handle_stop)
 
     try:
+        pma_process = _start_phpmyadmin()
+
         use_asterisk = os.environ.get("USE_ASTERISK", "FALSE").upper() == "TRUE"
         if use_asterisk:
             print("Starting Asterisk Monitor")
@@ -124,6 +194,10 @@ def main() -> None:
         print("Staging service started successfully!")
 
         while not stopping:
+            if pma_process is not None and pma_process.poll() is not None:
+                raise RuntimeError(
+                    f"phpMyAdmin process exited unexpectedly (code={pma_process.returncode})."
+                )
             if use_asterisk and monitor_process is not None and not monitor_process.is_alive():
                 raise RuntimeError("Asterisk monitor process exited unexpectedly.")
             time.sleep(10)
@@ -131,6 +205,7 @@ def main() -> None:
         raise
     except Exception as err:
         print(f"Error at staging startup/runtime: {err}")
+        _stop_phpmyadmin(pma_process)
         if stop_signal is not None and monitor_process is not None:
             stop_signal.value = 1
             monitor_process.join(timeout=10)

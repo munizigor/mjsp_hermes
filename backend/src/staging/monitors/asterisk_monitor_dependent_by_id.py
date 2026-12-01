@@ -34,7 +34,11 @@ Essas emergencias devem ter o id_emergencia e o asterisk_id, que equivale ao lin
 
 
 def get_audios_storage_base_dir() -> str:
-    return os.environ.get("AUDIOS_STORAGE_DIR", "/app/sqlite_data")
+    return (
+        os.environ.get("AUDIO_STORAGE_DIR")
+        or os.environ.get("AUDIOS_STORAGE_DIR")
+        or "/app/audios"
+    )
 
 
 def is_file_ready(path: str, file_stable_seconds: float) -> bool:

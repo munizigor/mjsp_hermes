@@ -37,7 +37,7 @@ class InterpretationAgent:
     def __init__(
         self,
         interpreter: EmergencyInterpreter,
-        sqlite_path: str | None = None,
+        #sqlite_path: str | None = None,
         n_in_batch: int = 3,
         min_transcricao=150,
         max_similar_natures: int = 16,
@@ -53,7 +53,7 @@ class InterpretationAgent:
             max_similar_natures (int): número máximo de naturezas semelhantes a considerar.
         """
         self.interpreter = interpreter
-        self.sqlite_path = sqlite_path
+        #self.sqlite_path = sqlite_path
         self.n_in_batch = n_in_batch
         self.stop_flag = False
         self.running = False

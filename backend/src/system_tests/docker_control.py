@@ -157,6 +157,8 @@ class DockerController:
     def _load_dotenv(self) -> Dict[str, str]:
         env_path = os.path.join(self.proj_dir, ".env")
         if not os.path.exists(env_path):
+            env_path = "/.env"
+        if not os.path.exists(env_path):
             return {}
         with open(env_path, "r") as f:
             return {

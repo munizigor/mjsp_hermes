@@ -17,7 +17,7 @@ def _get_audios_storage_base_dir() -> str:
     return (
         os.environ.get("AUDIO_STORAGE_DIR")
         or os.environ.get("AUDIOS_STORAGE_DIR")
-        or "/tmp/hermes_audios"
+        or "/app/audios"
     )
 
 

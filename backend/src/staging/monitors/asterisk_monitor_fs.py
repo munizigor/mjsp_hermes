@@ -7,9 +7,9 @@ import time
 from monitors.asterisk_monitor_dependent_by_id import (
     ALLOW_MONO_CHANNEL,
     AsteriskMonitor,
-    CallMonitor,
-    connect_mariadb_with_backoff,
+    CallMonitor
 )
+from db import connect_mariadb_with_backoff
 
 
 class NetworkJSONReader:
@@ -360,10 +360,11 @@ class FilesystemEventDrivenAsteriskMonitor(AsteriskMonitor):
                 self.process_incoming_events(db_conn)
 
                 # 2. List open calls from MariaDB & load audios
-                self.list_calls(db_conn)
+                #self.list_calls(db_conn)
+                self.list_calls()
                 for em_id, call in self.calls.items():
                     try:
-                        call.load_audios(db_conn)
+                        call.load_audios()
                     except Exception as e:
                         print(
                             f"Error loading audios for call {em_id}: {e}",

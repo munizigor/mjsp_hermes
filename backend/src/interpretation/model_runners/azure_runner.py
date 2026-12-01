@@ -17,7 +17,7 @@ from model_runners.templates import (
 
 env_vals = {
     rawline.split("=")[0]: rawline.split("=")[1].rstrip("\n")
-    for rawline in open(".env", "r").read().split("\n")
+    for rawline in open("/.env", "r").read().split("\n")
     if "=" in rawline
 }
 for k, v in env_vals.items():

@@ -74,7 +74,7 @@ worker_thread.start()
 
 total_files = 0
 audios = [] #glob('test_audios/*.wav')
-for audio_dir in glob("test_audios/segmentado/*"):
+for audio_dir in glob("/test_audios/segmentado/*"):
     if MAX_AUDIO_FILES > 0:
         wavs = glob(audio_dir + "/*.wav")
         wavs.sort()

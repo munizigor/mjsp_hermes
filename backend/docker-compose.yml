@@ -1,6 +1,6 @@
 services:
   hermes-base:
-    image: hermes_base
+    image: hermes_base:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: docker/Dockerfile.base_cpu
@@ -33,6 +33,7 @@ services:
       start_period: 15s
 
   init_staging:
+    image: backend-init_staging:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -55,6 +56,7 @@ services:
     command: ["python3", "-u", "/src/staging/init_db.py"]
 
   staging:
+    image: backend-staging:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -70,15 +72,26 @@ services:
     volumes:
       - ${ASTERISK_RECORDINGS_PATH}:/asterisk_recordings
       - ${LOCAL_SQL_DB_PATH}:/app/sqlite_data
+      - hermes_audios_vol:/app/audios
       - ./src/init.sql:/init.sql
       - ./src/staging:/src/staging
       - ./.env:/.env
     networks:
       - hermes-network
+    ports:
+      - "${PMA_PORT:-8085}:8080"
     env_file:
       - docker/common.env
+    environment:
+      MARIADB_HOST: ${MARIADB_HOST:-mariadb}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-hermes_staging}
+      MARIADB_USER: ${MARIADB_USER:-hermes_user}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-hermes_pass}
+      PMA_ENABLE: ${PMA_ENABLE:-true}
+      PMA_AUTOLOGIN: ${PMA_AUTOLOGIN:-false}
 
   test_asr:
+    image: backend-test_asr:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -105,6 +118,7 @@ services:
       "
 
   hermes-api:
+    image: backend-hermes-api:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -126,6 +140,7 @@ services:
     volumes:
       - ${ASTERISK_RECORDINGS_PATH}:/asterisk_recordings
       - ${LOCAL_SQL_DB_PATH}:/app/sqlite_data
+      - hermes_audios_vol:/app/audios
       - ./logs/:/logs
       - hf_cache_vol:/tmp/hf_cache_dir
       - ./src/hermes:/src/hermes
@@ -136,6 +151,7 @@ services:
       - docker/common.env
 
   hermes-ner:
+    image: backend-hermes-ner:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -167,6 +183,7 @@ services:
       - docker/common.env
 
   hermes-asr:
+    image: backend-hermes-asr:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -185,6 +202,7 @@ services:
       - hermes-network
     volumes:
       - ${LOCAL_SQL_DB_PATH}:/app/sqlite_data
+      - hermes_audios_vol:/app/audios
       - ./logs/:/logs
       - hf_cache_vol:/tmp/hf_cache_dir
       - ./src/asr:/src
@@ -195,6 +213,7 @@ services:
       - docker/common.env
 
   hermes-interpretation:
+    image: backend-hermes-interpretation:${IMAGE_TAG:-latest}
     depends_on:
       hermes-base:
         condition: service_completed_successfully
@@ -228,6 +247,7 @@ services:
 volumes:
   hf_cache_vol:
   mariadb_data_vol:
+  hermes_audios_vol:
 
 networks:
   hermes-network:
