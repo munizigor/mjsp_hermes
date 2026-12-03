@@ -6,3 +6,5 @@ diff.txt
 *TODO_safety.md
 backend/database.sqlite
 commits.txt
+.venv/
+venv

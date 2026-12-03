@@ -22,11 +22,11 @@ if __name__ == "__main__":
     hardware_config = ner_config.get("hardware_config", "cpu")
     gliner_mname = ner_config.get("gliner_mname", GLINER_MODEL_NAME)
 
-    while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
+    '''while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
         print(f'ner/start.py waiting 3s for {os.environ["SQLITE_DB_PATH"]}')
         print(glob("/app/*"))
         print(glob("/app/sqlite_data/*"))
-        sleep(3)
+        sleep(3)'''
     # sqlite_conn = sqlite3.connect(os.environ["SQLITE_DB_PATH"])
     # start_ner_database(sqlite_conn)
     print("DB Initialization success!")
@@ -35,7 +35,7 @@ if __name__ == "__main__":
         print("Agent Initializing...")
         print(f"Hardware config: {config_json}")
         ner_agent = NERAgent(
-            os.environ["SQLITE_DB_PATH"],
+            #os.environ["SQLITE_DB_PATH"],
             gliner_mname=gliner_mname,
             n_gliner_workers=n_gliner_workers,
             hardware_config=hardware_config,

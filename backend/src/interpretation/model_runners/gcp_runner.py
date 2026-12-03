@@ -12,10 +12,10 @@ from pydantic import ValidationError, BaseModel
 from model_runners.templates import InterpretationClient
 
 # --- Environment Loading (Kept as is) ---
-if os.path.exists(".env"):
+if os.path.exists("/.env"):
     env_vals = {
         rawline.split("=")[0]: rawline.split("=")[1].rstrip("\n")
-        for rawline in open(".env", "r").read().split("\n")
+        for rawline in open("/.env", "r").read().split("\n")
         if "=" in rawline
     }
     for k, v in env_vals.items():

@@ -34,7 +34,7 @@ API_TIMEOUT = 5
 COMM_MODES = ["API", "FILE_SYSTEM"]
 DEFAULT_MAX_ATTEMPTS = 3
 RECOVERY_INTERVAL_SECONDS = 30 * 60  # 30 minutos
-SPEED_MULTI = 1.0
+SPEED_MULTI = 0.75
 BASE_CALL_ID = randlib.randint(100, 200)
 # =============================
 # Filtros de ramais

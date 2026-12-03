@@ -17,9 +17,9 @@ if __name__ == "__main__":
     n_asr_workers = asr_config.get('n_asr_workers', 1)
     n_cpus = asr_config.get('n_cpus', 6)
     
-    while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
+    '''while not os.path.exists(os.environ["SQLITE_DB_PATH"]):
         print(f'asr/start.py waiting 4s for {os.environ["SQLITE_DB_PATH"]}')
-        sleep(4)
+        sleep(4)'''
     if asr_model in asr_models:
         full_mname = asr_models[asr_model]
     else:
