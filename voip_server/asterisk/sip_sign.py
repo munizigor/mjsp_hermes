@@ -1,4 +1,3 @@
-from PIL.Image import enum
 import argparse
 import json
 import os
@@ -552,7 +551,7 @@ def call_test_cycle(comm_manager: FallbackCommunicationManager, call_info: dict,
 
         print(f"[CALL_ANSWERED]{origin} -> {destination}")
         if has_transfer:
-            destination, old_dest = (str(int(destination) + 300), destination)
+            destination, old_dest = (str(destination + 300), destination)
             print(f"[CALL_TRANSFER] {origin} -> {old_dest} -> {destination}")
             time.sleep(2)
             comm_manager.signal_transfer(call_id, destination)
@@ -582,7 +581,7 @@ def run_test_mode(comm_manager: FallbackCommunicationManager,
                 ("305", "405", "17801.25"),
                 ("306", "406", "17903.26")]
     for i, call_meta_info in enumerate(call_meta_infos):
-        call_meta_infos[2] = str(int(call_meta_info[2]) + BASE_CALL_ID)
+        call_meta_infos[2] = str(call_meta_info[2] + BASE_CALL_ID)
     
     test_calls = []
     for i, call_dir in enumerate(glob(test_audios_seg_dir+"/*")):
