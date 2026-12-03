@@ -21,7 +21,7 @@
     "/get_transcriptions/": {
       "get": {
         "summary": "Get Transcriptions",
-        "description": "Get the full transcription for a specific emergency.\n\nArgs:\n    id_emergencia (int): The ID of the emergency session.\n\nReturns:\n    dict: A dictionary containing the full transcription data.\n\nExample response:\n{\n    \"transcripts\": [\n        {\n            \"actor\": str,\n            \"text\": str,\n            \"transcription_time\": float,\n            \"audio_time\": float,\n        },\n        ...\n    ]\n}",
+        "description": "Get the full transcription for a specific emergency.",
         "operationId": "get_transcriptions_get_transcriptions__get",
         "security": [
           {
@@ -68,7 +68,7 @@
     "/get_all_inference_results/": {
       "get": {
         "summary": "Get All Inference Results",
-        "description": "Get all inference results for a specific emergency.\n\nArgs:\n    id_emergencia (int): The ID of the emergency session.\n\nReturns:\n    dict: A dictionary containing all inference results.\n\nExample response (formatted JSON):\nIf no valid suggestion has been found, the keys may contain an empty list\n{\n  \"rua_ou_logradouro\": [\n    { \"value\": \"BR-100\", \"points\": 34.0105 }\n  ],\n  \"bairro\": [\n    { \"value\": \"Jardim Maravilha\", \"points\": 44.9395 }\n  ],\n  \"municipio\": [\n    { \"value\": \"Rio de Janeiro\", \"points\": 44.9395 }\n  ],\n  \"ponto_de_referencia\":\n    [{\"value\":\"Igreja S\u00e3o Miguel\",\"points\":30.4605},\n    {\"value\":\"Igreja Cat\u00f3lica\",\"points\":27.034}],\n  \"nome_do_solicitante\": [\n    { \"value\": \"Pedro Paulo\", \"points\": 34.2685 }\n  ],\n  \"pessoa\": [\n    { \"value\": \"Vicente\", \"points\": 31.8185 },\n    { \"value\": \"motoqueiro\", \"points\": 31.3235 },\n    { \"value\": \"Bombeiro, soldado Vicente\", \"points\": 25.9265 }\n  ],\n  \"numero\": [\n    { \"value\": \"677\", \"points\": 33.3295 }\n  ],\n  \"complemento\": [\n    { \"value\": \"Apartamento 27\", \"points\": 29.937 }\n  ],\n  \"descricao_breve\": [\n    {\n        \"value\": \"Motoqueiro sofreu queda sozinha na BR-100, est\u00e1 consciente, respira e responde, por\u00e9m com dor intensa; capacete foi removido na queda.\",\n        \"points\": 12.5\n    }\n  ],\n  \"outras_observacoes\": [\n    {\n        \"value\": \"Solicitante registra informa\u00e7\u00f5es inconsistentes sobre quem chegou ao local (Bombeiro/PRF). Pessoa chamada [...]\",\n        \"points\": 12.5\n    }\n  ],\n  \"natureza_inicial\": [\n    { \"value\": \"Acidente de Tr\u00e2nsito Com V\u00edtima\", \"points\": 37.5 },\n    { \"value\": \"Queda de Motocicleta\", \"points\": 25.233131735414357 },\n    { \"value\": \"Morte Acidental Provocada Por Eletropless\u00e3o (choque El\u00e9trico)\", \"points\": 25.192473850780626 },\n    { \"value\": \"Acidente de Tr\u00e2nsito Com V\u00edtima\", \"points\": 25.176785965549797 }\n  ],\n  \"transcricao\": \"Bombeiro, soldado Vicente \u00c9, boa noite Um motoqueiro caiu aqui no\n    Jardim Maravilha, do lado do posto \u00c9, em Jardim Maravilha? Isso Ele t\u00e1 registrando\n    aqui, t\u00e1 bom? T\u00e1, j\u00f3ia Ele t\u00e1 respirando? T\u00e1, at\u00e9 respirando Mas t\u00e1 bem, complicada\n    a situa\u00e7\u00e3o dele aqui Viu, mo\u00e7o? [...]\"\n}",
+        "description": "Get all inference results for a specific emergency.",
         "operationId": "get_all_inference_results_get_all_inference_results__get",
         "security": [
           {
@@ -140,7 +140,7 @@
     "/store_transcript/": {
       "post": {
         "summary": "Store Transcript",
-        "description": "Extract entities from the given transcript.\n\nArgs:\n    id_emergencia (str): ID of an existing emergency.\n    transcript (str): The call transcript from which to extract entities.\n    actor(str): Default = 'transcricao'\n\nReturns:\n    str: The ID for the stored transcript",
+        "description": "Store a direct transcript for an existing emergency.",
         "operationId": "store_transcript_store_transcript__post",
         "security": [
           {
@@ -205,7 +205,7 @@
     "/send_audio/": {
       "post": {
         "summary": "Receive Audio",
-        "description": "Extract entities from the given transcript.\nArgs:\n    id_emergencia (str): ID of an existing emergency.\n    sp_rate (int): Desired sampling rate for the audio.\n    audio_data (UploadFile): The audio file to be processed.\nReturns:\n    The ID for the stored audio",
+        "description": "Receive an audio file, normalize/resample if needed, and register it in emergency_audios.",
         "operationId": "receive_audio_send_audio__post",
         "security": [
           {
@@ -270,7 +270,7 @@
     "/start_call/": {
       "post": {
         "summary": "Start Call",
-        "description": "Start a new call, not associated with an ID from a VOIP provider.\n\nArgs:\n    source_number (str): The source phone number.\n    destination_number (str): The destination phone number.\n\nReturns:\n    int: The ID of the newly created emergency session.\n\nEXAMPLE: curl -i -X POST \"http://127.0.0.1:8001/start_call/?source_number=107&destination_number=108\"",
+        "description": "Start a new call, not associated with an ID from a VOIP provider.",
         "operationId": "start_call_start_call__post",
         "security": [
           {
@@ -326,7 +326,7 @@
     "/start_call_asterisk/": {
       "post": {
         "summary": "Start Call Asterisk",
-        "description": "Start a new call, associated with an ID from a VOIP provider.\n\nArgs:\n    source_number (str): The source phone number.\n    destination_number (str): The destination phone number.\n    asterisk_id (str): The LinkedID of the asterisk call.\n\nReturns:\n    int: The ID of the newly created emergency session.\n\nEXAMPLE: curl -i -X POST \"http://127.0.0.1:8001/start_call_asterisk/?source_number=107&destination_number=108&asterisk_id=1768416225.58\"",
+        "description": "Start a new call, associated with an ID from a VOIP provider.",
         "operationId": "start_call_asterisk_start_call_asterisk__post",
         "security": [
           {
@@ -391,7 +391,7 @@
     "/start_call_for_operator/": {
       "post": {
         "summary": "Start Call For Operator",
-        "description": "Start a new call session for an operator, without a specific source number. Used for front-ends\n    that send operator audio only, without access to source number.\n\nArgs:\n    operator_unique_code (str): Unique code for the operator handling the call.\n\nReturns:\n    int: The ID of the newly created emergency session.",
+        "description": "Start a new call session for an operator, without a specific source number.",
         "operationId": "start_call_for_operator_start_call_for_operator__post",
         "security": [
           {
@@ -438,7 +438,7 @@
     "/set_as_answered/": {
       "post": {
         "summary": "Set As Answered By Number",
-        "description": "Set call as answered, based on id_emergencia. This is for the front-end\nto signal that someone has opened the interface for this emergency.\n\nArgs:\n    source_number (str): The source phone number.\n    destination_number (str): The destination phone number.\n\nReturns:\n    str: A message indicating the session has been answered.",
+        "description": "Set call as answered, based on id_emergencia.",
         "operationId": "set_as_answered_by_number_set_as_answered__post",
         "security": [
           {
@@ -484,7 +484,7 @@
     "/change_destination_number/": {
       "post": {
         "summary": "Change Destination Number",
-        "description": "Change the destination phone number of a asterisk ID, to reflect new routing.\nLaunchs a event \"TRANSFER\" for this session.\n\nArgs:\n    asterisk_id (str): The LinkedID of the asterisk call.\n    new_destination_number (str): The new destination phone number.\n\nReturns:\n    str: A message indicating the session has been updated.",
+        "description": "Change the destination phone number of a asterisk ID, to reflect new routing.\nLaunches an event \"TRANSFER\" for this session.",
         "operationId": "change_destination_number_change_destination_number__post",
         "security": [
           {
@@ -539,7 +539,7 @@
     "/end_call/": {
       "post": {
         "summary": "End Call",
-        "description": "End the call interpretation session.\n\nArgs:\n    id_emergencia (int): The ID of the emergency session to end.\n\nReturns:\n    str: A message indicating the session has ended.",
+        "description": "End the call interpretation session.",
         "operationId": "end_call_end_call__post",
         "security": [
           {
@@ -585,7 +585,7 @@
     "/end_call_by_number/": {
       "post": {
         "summary": "End Call By Number",
-        "description": "End the last open call interpretation session, based on phone numbers.\n\nArgs:\n    source_number (str): The source phone number.\n    destination_number (str): The destination phone number.\n\nReturns:\n    str: A message indicating the session has ended.",
+        "description": "End the last open call interpretation session, based on phone numbers.",
         "operationId": "end_call_by_number_end_call_by_number__post",
         "security": [
           {
@@ -640,7 +640,7 @@
     "/end_call_asterisk/": {
       "post": {
         "summary": "End Call Asterisk",
-        "description": "End the last open call interpretation session, based on asterisk ID.\n\nArgs:\n    asterisk_id (str): The LinkedID of the asterisk call.\n\nReturns:\n    str: A message indicating the session has ended.",
+        "description": "End the last open call interpretation session, based on asterisk ID.",
         "operationId": "end_call_asterisk_end_call_asterisk__post",
         "security": [
           {
@@ -686,7 +686,7 @@
     "/list_emergencies": {
       "get": {
         "summary": "List Emergencies",
-        "description": "List all emergency sessions.\n\nReturns:\n    dict: A dictionary containing a list of emergencies.\n        {\n            \"open_emergencies\": [\n                {\n                    \"id\": int, \"start_time\": float, \"end_time\": None,\n                    \"current_status\": int,\n                    \"asterisk_id\": str, \"operator_unique_code\": str,\n                    \"source_phone_number\": str, \"destination_phone_number\": str,\n                },\n                ...\n            ]\n        }",
+        "description": "List all emergency sessions.",
         "operationId": "list_emergencies_list_emergencies_get",
         "security": [
           {
@@ -733,7 +733,7 @@
     "/get_emergency/": {
       "get": {
         "summary": "Get Emergency",
-        "description": "List a emergency session.\n\nReturns:\n    dict: A dictionary containing a emergency session.\n        {\n            \"emergency\":\n                {\n                    \"id\": int, \"start_time\": float, \"end_time\": None,\n                    \"asterisk_id\": str, \"operator_unique_code\": str,\n                    \"current_status\": int,\n                    \"source_phone_number\": 998310000,\n                    \"destination_phone_number\": 849983158\n                },\n        }",
+        "description": "List an emergency session.",
         "operationId": "get_emergency_get_emergency__get",
         "security": [
           {
@@ -780,7 +780,7 @@
     "/processing_finished/": {
       "get": {
         "summary": "Processing Finished",
-        "description": "Check if the processing of the emergency has finished.\n\nArgs:\n    id_emergencia (int): The ID of the emergency session.\nReturns:\n    dict: A dictionary indicating whether processing is finished and additional details.\n        {\n            'terminado': bool,\n            'descricao': str,\n            'delay': int (optional),\n            'ultima_transcricao': int (optional),\n            'ultima_natureza_decisiva': int (optional)\n        }",
+        "description": "Check if the processing of the emergency has finished.",
         "operationId": "processing_finished_processing_finished__get",
         "security": [
           {

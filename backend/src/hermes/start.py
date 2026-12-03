@@ -44,16 +44,17 @@ async def get_api_key(api_key_header: str = Security(api_key_header)):
 
 
 # Pré-validação de conectividade ao MariaDB antes de iniciar a aplicação
-try:
-    with db.get_db_connection() as _pre_conn:
-        with _pre_conn.cursor() as _cur:
-            _cur.execute("SELECT 1")
-            _cur.fetchone()
-    print("DB Pre Initialization success (MariaDB)!")
-except Exception as err:
-    print("Exception before startup", file=sys.stderr)
-    print(err, file=sys.stderr)
-    sys.exit(1)
+if os.environ["HERMES_API_KEY"] != "dummy_key":
+    try:
+        with db.get_db_connection() as _pre_conn:
+            with _pre_conn.cursor() as _cur:
+                _cur.execute("SELECT 1")
+                _cur.fetchone()
+        print("DB Pre Initialization success (MariaDB)!")
+    except Exception as err:
+        print("Exception before startup", file=sys.stderr)
+        print(err, file=sys.stderr)
+        sys.exit(1)
 
 
 def parse_triton_hosts():
