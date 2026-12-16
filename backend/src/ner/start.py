@@ -31,6 +31,7 @@ if __name__ == "__main__":
     # start_ner_database(sqlite_conn)
     print("DB Initialization success!")
 
+    ner_agent = None
     try:
         print("Agent Initializing...")
         print(f"Hardware config: {config_json}")
@@ -49,5 +50,6 @@ if __name__ == "__main__":
     except Exception as err:
         print("Error at ner/start.py startup")
         print(err)
-        ner_agent.stop()
+        if ner_agent is not None:
+            ner_agent.stop()
         quit(1)

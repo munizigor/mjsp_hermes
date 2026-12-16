@@ -180,8 +180,7 @@ def perform_test(test_config, previous_n):
     readings_parquet = pl.DataFrame(readings)
     readings_parquet.write_parquet(f"{output_dir}/container_stats.parquet")
 
-    cp(sqlite_path, output_dir + "/sqlite.db")
-    # save_to_parquet(sqlite_path, output_dir, results_by_index)
+    docker_ctrl.export_mariadb_snapshot(output_dir)
 
     print("\nTodas as chamadas foram processadas!")
     print(f"Total de chamadas processadas: {len(audios_ds)}")
@@ -192,10 +191,11 @@ def perform_test(test_config, previous_n):
     # Stop containers first without locking permissions so logs are flushed before copying
     docker_ctrl.docker_stop(apply_permissions=False)
 
-    cp(
-        "/tmp/hermes_queue-interpretation.tsv",
-        f"{output_dir}/hermes_queue-interpretation.tsv",
-    )
+    if os.path.exists("/tmp/hermes_queue-interpretation.tsv"):
+        cp(
+            "/tmp/hermes_queue-interpretation.tsv",
+            f"{output_dir}/hermes_queue-interpretation.tsv",
+        )
     cp(config_path, f"{output_dir}/config.json")
     cp(f"{proj_dir}/start_stdout.log", f"{output_dir}/start_stdout.log")
     cp(f"{proj_dir}/start_stderr.log", f"{output_dir}/start_stderr.log")

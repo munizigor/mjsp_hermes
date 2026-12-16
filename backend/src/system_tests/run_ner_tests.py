@@ -204,7 +204,7 @@ for row in ner_eval_df.rows(named=True):
 
 stop_flag.set()
 
-cp(sqlite_path, test_config["output_dir"] + "/sqlite.db")
+docker_ctrl.export_mariadb_snapshot(test_config["output_dir"])
 print("\nTodas as chamadas foram processadas!")
 # Stop containers first without locking permissions so logs are flushed before copying
 docker_ctrl.docker_stop(apply_permissions=False)

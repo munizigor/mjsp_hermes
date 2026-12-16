@@ -24,8 +24,8 @@ signal.signal(signal.SIGINT, signal_handler)
 def start_emergency(hermes_url, hermes_headers, operator_code):
     """Inicia uma nova emergência na API do Hermes"""
     try:
-        response = requests.get(
-            f"{hermes_url}/start_call_interpretation/",
+        response = requests.post(
+            f"{hermes_url}/start_call_for_operator/",
             params={"operator_unique_code": operator_code},
             headers=hermes_headers,
         )

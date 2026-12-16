@@ -10,7 +10,6 @@ from datasets import Audio, Dataset, load_dataset, load_from_disk
 import numpy as np
 import polars as pl
 
-import db
 from test_utils.scheduling import calcular_delays, read_audio_length
 
 """
@@ -230,17 +229,25 @@ def sql_to_df(lines, cols):
 
 def convert_mariadb_to_parquet(table_names, output_dir):
     os.makedirs(output_dir, exist_ok=True)
-    parquet_paths = {}
+    parquet_paths = {
+        table_name: f"{output_dir}/raw_{table_name}.parquet"
+        for table_name in table_names
+    }
+    # If snapshots were already exported before container teardown, reuse them offline
+    if all(os.path.exists(p) for p in parquet_paths.values()):
+        return parquet_paths
+
+    import db
+
     with db.get_db_connection() as db_conn:
         for table_name in table_names:
             with db_conn.cursor() as cursor:
                 cursor.execute(f"SELECT * FROM `{table_name}`")
                 rows = cursor.fetchall()
                 columns = [desc[0] for desc in cursor.description] if cursor.description else []
-            output_parquet = f"{output_dir}/raw_{table_name}.parquet"
+            output_parquet = parquet_paths[table_name]
             table_df = sql_to_df(rows, columns)
             table_df.write_parquet(output_parquet)
-            parquet_paths[table_name] = output_parquet
     return parquet_paths
 
 

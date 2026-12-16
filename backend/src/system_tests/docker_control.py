@@ -1,5 +1,6 @@
 import atexit
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -12,6 +13,7 @@ from typing import Dict, Optional
 import time
 import requests
 
+import polars as pl
 from test_utils.scheduling import get_docker_measurer
 
 
@@ -281,8 +283,170 @@ class DockerController:
                 if target_dir and os.path.exists(target_dir):
                     set_output_permissions(target_dir)
 
+    def _reset_mariadb_and_audio_volumes(self, run_env: Dict[str, str]):
+        """
+        Removes only the MariaDB data volume and shared audio volume for this
+        Docker Compose project so each test starts with a clean database and
+        audio directory, while preserving `hf_cache_vol` (HuggingFace models).
+        """
+        project_name = run_env.get("COMPOSE_PROJECT_NAME") or os.path.basename(self.proj_dir)
+        target_volumes = ("mariadb_data_vol", "hermes_audios_vol")
+
+        volumes_to_remove = set()
+        for vol_key in target_volumes:
+            try:
+                res = subprocess.run(
+                    [
+                        "docker",
+                        "volume",
+                        "ls",
+                        "-q",
+                        "--filter",
+                        f"label=com.docker.compose.project={project_name}",
+                        "--filter",
+                        f"label=com.docker.compose.volume={vol_key}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                for line in res.stdout.splitlines():
+                    name = line.strip()
+                    if name:
+                        volumes_to_remove.add(name)
+            except Exception as err:
+                print(f"⚠️ Could not query docker volumes for {vol_key}: {err}", flush=True)
+
+            # Fallback to conventional compose volume name if labels were not returned
+            volumes_to_remove.add(f"{project_name}_{vol_key}")
+
+        for vol_name in sorted(volumes_to_remove):
+            res = subprocess.run(
+                ["docker", "volume", "rm", "-f", vol_name],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                print(f"🗑️ Removed Docker volume for clean test start: {vol_name}", flush=True)
+
+    def export_mariadb_snapshot(
+        self,
+        output_dir: str,
+        table_names=(
+            "emergencies",
+            "call_logs",
+            "emergency_transcripts",
+            "emergency_audios",
+            "resultados_inferencia",
+            "metrics",
+        ),
+    ):
+        """
+        Exports a full SQL dump (`mariadb_dump.sql`) and per-table raw Parquet files
+        (`raw_<table>.parquet`) from the running MariaDB container before teardown.
+        Works from the host without requiring `pymysql` or exposing port 3306.
+        """
+        os.makedirs(output_dir, exist_ok=True)
+        run_env = os.environ.copy()
+        run_env.update(self.env_vals)
+
+        # 1. Full SQL dump via mariadb-dump inside the mariadb container
+        dump_path = os.path.join(output_dir, "mariadb_dump.sql")
+        try:
+            with open(dump_path, "wb") as dump_file:
+                res = subprocess.run(
+                    [
+                        "docker",
+                        "compose",
+                        "exec",
+                        "-T",
+                        "mariadb",
+                        "sh",
+                        "-c",
+                        'mariadb-dump --single-transaction --quick -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"',
+                    ],
+                    cwd=self.proj_dir,
+                    env=run_env,
+                    stdout=dump_file,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+            if res.returncode == 0:
+                print(f"💾 MariaDB SQL dump saved to {dump_path}", flush=True)
+            else:
+                print(
+                    f"⚠️ mariadb-dump returned code {res.returncode}: {res.stderr.decode('utf-8', errors='replace')}",
+                    flush=True,
+                )
+        except Exception as err:
+            print(f"⚠️ Failed to export MariaDB SQL dump: {err}", flush=True)
+
+        # 2. Export each table to raw_<table>.parquet via staging container's db.py
+        export_py = (
+            "import json, sys\n"
+            "from datetime import date, datetime, time as dt_time\n"
+            "from decimal import Decimal\n"
+            "import db\n"
+            "def norm(v):\n"
+            "    if isinstance(v, Decimal): return float(v)\n"
+            "    if isinstance(v, (datetime, date, dt_time)): return v.isoformat()\n"
+            "    if isinstance(v, (bytes, bytearray)): return v.decode('utf-8', errors='replace')\n"
+            "    return v\n"
+            "tables = json.loads(sys.argv[1])\n"
+            "out = {}\n"
+            "with db.get_db_connection(log_prefix='EXPORT') as conn:\n"
+            "    for t in tables:\n"
+            "        with conn.cursor() as cur:\n"
+            "            cur.execute(f'SELECT * FROM `{t}`')\n"
+            "            cols = [d[0] for d in cur.description] if cur.description else []\n"
+            "            rows = [[norm(v) for v in row] for row in cur.fetchall()]\n"
+            "            out[t] = {'columns': cols, 'rows': rows}\n"
+            "print(json.dumps(out, ensure_ascii=False))\n"
+        )
+        try:
+            res = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "exec",
+                    "-T",
+                    "staging",
+                    "python3",
+                    "-c",
+                    export_py,
+                    json.dumps(list(table_names)),
+                ],
+                cwd=self.proj_dir,
+                env=run_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            payload = json.loads(res.stdout)
+            for t, table_data in payload.items():
+                cols = table_data["columns"]
+                rows = table_data["rows"]
+                records = [{cols[i]: row[i] for i in range(len(cols))} for row in rows]
+                if records:
+                    df = pl.DataFrame(records, strict=False)
+                else:
+                    df = pl.DataFrame(schema={c: pl.Utf8 for c in cols})
+                parquet_path = os.path.join(output_dir, f"raw_{t}.parquet")
+                df.write_parquet(parquet_path)
+            print(
+                f"💾 Exported {len(payload)} MariaDB tables to Parquet in {output_dir}",
+                flush=True,
+            )
+        except Exception as err:
+            stderr_msg = getattr(err, "stderr", "")
+            print(
+                f"⚠️ Failed to export MariaDB tables to Parquet: {err} {stderr_msg}",
+                flush=True,
+            )
+
     def docker_run(self):
-        """Ensures previous containers are stopped, cleans cache/DB, and starts Docker Compose."""
+        """Ensures previous containers are stopped, cleans cache/DB volumes, and starts Docker Compose."""
         with self._synchronized():
             print("Making sure docker is not running yet...", flush=True)
             self.docker_stop(apply_permissions=False)
@@ -292,6 +456,10 @@ class DockerController:
             try:
                 run_env = os.environ.copy()
                 run_env.update(self.env_vals)
+
+                # Reset MariaDB and shared audio volumes for a clean test start
+                # (preserves hf_cache_vol)
+                self._reset_mariadb_and_audio_volumes(run_env)
 
                 out_log_path = os.path.join(self.proj_dir, "start_stdout.log")
                 err_log_path = os.path.join(self.proj_dir, "start_stderr.log")

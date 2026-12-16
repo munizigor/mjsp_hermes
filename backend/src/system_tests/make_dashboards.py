@@ -65,15 +65,26 @@ def custo_mensal(
     return custo_total, custo_por_ligacao, custo_vms_mensal
 
 
+def _db_marker_path(test_path):
+    for candidate in ("raw_emergencies.parquet", "mariadb_dump.sql", "sqlite.db"):
+        p = os.path.join(test_path, candidate)
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def list_tests(test_base_path, ignore_old=False):
     test_dirs = []
     test_paths = glob(f"{test_base_path}/*-n_*-cl_*-*")
-    test_paths = [p for p in test_paths if os.path.exists(p + "/sqlite.db")]
-    test_paths.sort(key=lambda x: os.path.getmtime(x + "/sqlite.db"), reverse=True)
+    test_paths = [p for p in test_paths if _db_marker_path(p) is not None]
+    test_paths.sort(key=lambda x: os.path.getmtime(_db_marker_path(x)), reverse=True)
     for test_path in test_paths:
-        important_inputs = ["load_parameters.json", "config.json", "sqlite.db"]
+        important_inputs = ["load_parameters.json", "config.json"]
         important_outputs = ["dashboard.html", "results.xlsx"]
-        if all(os.path.exists(f"{test_path}/{file}") for file in important_inputs):
+        if (
+            all(os.path.exists(f"{test_path}/{file}") for file in important_inputs)
+            and _db_marker_path(test_path) is not None
+        ):
             if all(os.path.exists(f"{test_path}/{file}") for file in important_outputs):
                 if (
                     os.path.getmtime(f"{test_path}/dashboard.html") > last_mod_time
